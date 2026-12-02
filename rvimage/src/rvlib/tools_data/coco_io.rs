@@ -74,7 +74,10 @@ struct CocoBboxCategory {
 struct CocoAnnotation {
     id: u32,
     image_id: u32,
-    file_name: String,
+    /// Not part of the Coco format. Only present in files exported by RV Image versions
+    /// that wrote wrong image ids for images without annotations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_name: Option<String>,
     category_id: u32,
     bbox: [TPtF; 4],
     segmentation: Option<CocoSegmentation>,
@@ -315,7 +318,7 @@ impl CocoExportData {
                             cat_id.map(|cat_id| CocoAnnotation {
                                 id: box_id - 1,
                                 image_id: image_idx as u32,
-                                file_name: file_path.clone(),
+                                file_name: None,
                                 category_id: *cat_id,
                                 bbox: bb_f,
                                 segmentation,
@@ -344,9 +347,11 @@ impl CocoExportData {
                 }
                 annos
             };
+        // filtered and enumerated like the images such that the image ids match
         let annotations = export_data
             .annotations
             .iter()
+            .filter(|(_, (annos, _, _))| !annos.is_empty())
             .enumerate()
             .flat_map(make_anno_map)
             .collect::<Vec<_>>();
@@ -388,10 +393,25 @@ impl CocoExportData {
             Some(RleOrder::ColumnMajor) => false,
             None => self.info.description.contains("created with RV Image"),
         };
+        let id_image_map = self
+            .images
+            .iter()
+            .map(|image| {
+                (
+                    image.id,
+                    (image.file_name.as_str(), image.width, image.height),
+                )
+            })
+            .collect::<HashMap<_, _>>();
         let filename_image_map = self
             .images
             .iter()
-            .map(|image| (image.file_name.as_str(), (image.width, image.height)))
+            .map(|image| {
+                (
+                    image.file_name.as_str(),
+                    (image.file_name.as_str(), image.width, image.height),
+                )
+            })
             .collect::<HashMap<_, _>>();
 
         let mut annotations_bbox: HashMap<String, (Vec<GeoFig>, Vec<usize>, ShapeI)> =
@@ -405,11 +425,17 @@ impl CocoExportData {
             "suppressing further warnings during coco import",
         );
         for coco_anno in self.annotations {
-            let file_path = coco_anno.file_name.as_str();
-            let (w_coco, h_coco) = filename_image_map.get(file_path).copied().ok_or_else(|| {
+            // legacy RV Image files have unreliable image ids but a file name per annotation
+            let image = if let Some(file_name) = &coco_anno.file_name {
+                filename_image_map.get(file_name.as_str())
+            } else {
+                id_image_map.get(&coco_anno.image_id)
+            };
+            let (file_path, w_coco, h_coco) = image.copied().ok_or_else(|| {
                 rverr!(
-                    "could not find image {:?} referenced by annotation {}",
-                    file_path,
+                    "could not find image (id {}, file name {:?}) referenced by annotation {}",
+                    coco_anno.image_id,
+                    coco_anno.file_name,
                     coco_anno.id
                 )
             })?;
@@ -919,7 +945,7 @@ fn test_coco_export() {
 }
 
 #[test]
-fn test_coco_sparse_annotations_roundtrip_by_filename() {
+fn test_coco_sparse_annotations_roundtrip() {
     let shape = ShapeI::new(128, 16);
     let mut source = BboxToolData::new();
 
@@ -947,6 +973,10 @@ fn test_coco_sparse_annotations_roundtrip_by_filename() {
     expected.retain(|_, (annotations, _)| !annotations.is_empty());
 
     let coco = CocoExportData::from_tools_data(source, None, None, false);
+    let json = serde_json::to_string(&coco).unwrap();
+    assert!(!json.contains(r#""file_name":null"#));
+    let coco: CocoExportData = serde_json::from_str(&json).unwrap();
+    assert!(coco.annotations.iter().all(|a| a.file_name.is_none()));
     let (imported, _) = coco
         .convert_to_toolsdata(ExportPath::default(), None, None)
         .unwrap();
@@ -954,24 +984,85 @@ fn test_coco_sparse_annotations_roundtrip_by_filename() {
     assert_eq!(imported.annotations_map, expected);
 }
 
+#[cfg(test)]
+fn import_bbox_from_json(json: &str) -> BboxToolData {
+    let coco = serde_json::from_str::<CocoExportData>(json).unwrap();
+    let (imported, _) = coco
+        .convert_to_toolsdata(ExportPath::default(), None, None)
+        .unwrap();
+    imported
+}
+
 #[test]
-fn test_coco_import_requires_annotation_filename() {
+fn test_coco_import_by_image_id() {
     let json = r#"{
         "info": {"description": "test"},
-        "images": [{"id": 0, "width": 1, "height": 1, "file_name": "image.png"}],
+        "images": [
+            {"id": 3, "width": 10, "height": 10, "file_name": "a.png"},
+            {"id": 7, "width": 10, "height": 10, "file_name": "b.png"}
+        ],
         "annotations": [{
             "id": 0,
-            "image_id": 0,
+            "image_id": 7,
             "category_id": 1,
-            "bbox": [0.0, 0.0, 1.0, 1.0],
+            "bbox": [1.0, 1.0, 2.0, 2.0],
             "segmentation": null,
-            "area": 1.0
+            "area": 4.0
         }],
         "categories": [{"id": 1, "name": "label"}]
     }"#;
+    let imported = import_bbox_from_json(json);
+    assert_eq!(imported.annotations_map.len(), 1);
+    assert!(imported.annotations_map.contains_key("b.png"));
+}
 
-    let error = serde_json::from_str::<CocoExportData>(json).unwrap_err();
-    assert!(error.to_string().contains("file_name"));
+#[test]
+fn test_coco_import_legacy_annotation_filename() {
+    // legacy RV Image export with a wrong image id but correct file name
+    let json = r#"{
+        "info": {"description": "created with RV Image"},
+        "images": [
+            {"id": 0, "width": 10, "height": 10, "file_name": "a.png"},
+            {"id": 1, "width": 10, "height": 10, "file_name": "b.png"}
+        ],
+        "annotations": [{
+            "id": 0,
+            "image_id": 0,
+            "file_name": "b.png",
+            "category_id": 1,
+            "bbox": [1.0, 1.0, 2.0, 2.0],
+            "segmentation": null,
+            "area": 4.0
+        }],
+        "categories": [{"id": 1, "name": "label"}]
+    }"#;
+    let imported = import_bbox_from_json(json);
+    assert_eq!(imported.annotations_map.len(), 1);
+    assert!(imported.annotations_map.contains_key("b.png"));
+}
+
+#[test]
+fn test_coco_import_unknown_annotation_filename() {
+    // image id 0 exists, but the given file name takes precedence and is unknown
+    let json = r#"{
+        "info": {"description": "test"},
+        "images": [{"id": 0, "width": 10, "height": 10, "file_name": "a.png"}],
+        "annotations": [{
+            "id": 0,
+            "image_id": 0,
+            "file_name": "unknown.png",
+            "category_id": 1,
+            "bbox": [1.0, 1.0, 2.0, 2.0],
+            "segmentation": null,
+            "area": 4.0
+        }],
+        "categories": [{"id": 1, "name": "label"}]
+    }"#;
+    let coco = serde_json::from_str::<CocoExportData>(json).unwrap();
+    let err = coco
+        .convert_to_toolsdata(ExportPath::default(), None, None)
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("unknown.png"));
 }
 
 #[cfg(test)]
