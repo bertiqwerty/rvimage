@@ -38,8 +38,8 @@ base64 = "0.23.1"
 conv = "0.3.3"
 dirs = "7.0.0"
 edit = "0.1.5"
-egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }
-eframe = { version = "0.37.0", default-features = false, features = [
+egui = { version = "0.38.0", features = ["monochrome_emoji_fonts"] }
+eframe = { version = "0.38.0", default-features = false, features = [
     # "accesskit",     # Make egui comptaible with screen readers. NOTE: adds a lot of dependencies.
     "clipboard",     # Copy and paste in text fields.
     "default_fonts", # Embed the default egui fonts.
@@ -48,7 +48,7 @@ eframe = { version = "0.37.0", default-features = false, features = [
     "wayland",
     "links"
 ] }
-egui_plot = "0.38.0"
+egui_plot = "0.39.0"
 futures = { version = "0.3.34", optional = true }
 httparse = "1.10.1"
 image = "0.25.10"
