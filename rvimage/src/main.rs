@@ -201,7 +201,7 @@ fn add_thumb_ims<'a>(
     let mut clicked_file_label = None;
     let mut add = |ui: &mut Ui, texture, meta: &'a ImageMeta| {
         let ui_image =
-            detail::handle_2_image(texture, texture.size()).sense(Sense::click_and_drag());
+            detail::handle_2_image(texture, texture.resolution()).sense(Sense::click_and_drag());
 
         if ui.add(ui_image).clicked() {
             clicked_file_label = Some(meta.file_label.as_str());
