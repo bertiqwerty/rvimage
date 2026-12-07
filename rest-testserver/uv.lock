@@ -1373,7 +1373,7 @@ wheels = [
 
 [[package]]
 name = "rvimage"
-version = "0.1.13"
+version = "0.1.14"
 source = { editable = "../rvimage-py" }
 dependencies = [
     { name = "numpy" },

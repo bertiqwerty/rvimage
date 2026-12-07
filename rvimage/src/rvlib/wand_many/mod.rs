@@ -266,7 +266,7 @@ pub fn request_parameters(
     if let Some(cmd_headers) = cmd_headers {
         data.add_headers(cmd_headers);
     }
-    data.send::<(), _>(multipart::Form::new(), None)
+    data.get()
 }
 
 impl WandMany for RestWandMany {

@@ -154,6 +154,6 @@ async def predict_many(
     )
 
 
-@app.post("/parameters")
+@app.get("/parameters")
 async def parameters() -> dict[str, dict[str, dict[str, Any]]]:
     return categorized_params_from_model(DummyParams)

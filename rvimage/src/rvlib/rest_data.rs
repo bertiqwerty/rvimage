@@ -87,21 +87,30 @@ impl RestData {
         } else {
             request
         };
+        self.receive(request.multipart(form))
+    }
+    pub fn get<O: DeserializeOwned>(&self) -> RvResult<O> {
+        tracing::info!("Sending GET request to {}", self.url);
+        self.receive(self.client.get(&self.url).headers(self.headers.clone()))
+    }
+    fn receive<O: DeserializeOwned>(
+        &self,
+        request: reqwest::blocking::RequestBuilder,
+    ) -> RvResult<O> {
         let response = request
-            .multipart(form)
             .timeout(Duration::from_millis(self.timeout_ms as u64))
             .send()
             .map_err(to_rv)?;
         if response.status().is_success() {
-            let segs = response.json::<O>().map_err(to_rv)?;
-            Ok(segs)
+            response.json::<O>().map_err(to_rv)
         } else {
             let status = response.status();
             let err_msg = response
                 .text()
                 .unwrap_or("no error message available".into());
             Err(rverr!(
-                "predictive labelling failed with status {} and error message '{}'",
+                "request to {} failed with status {} and error message '{}'",
+                self.url,
                 status,
                 err_msg
             ))
