@@ -283,7 +283,8 @@ pub fn existing_params_menu(
                         result.has_value_changed = true;
                     }
 
-                    if ui.button("rename").clicked() {
+                    let tip = "to whatever is written in the add param text-field";
+                    if ui.button("rename").on_hover_text(tip).clicked() {
                         result.action = ExistingParamMenuAction::Rename(idx_row);
                         result.has_value_changed = true;
                     }
