@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::parameters::{ParamMap, ParamVal};
+use crate::parameters::{CategorizedParamMap, ParamVal};
+
+#[cfg(test)]
+use crate::parameters::UNCATEGORIZED;
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct WandManyMessage {
@@ -23,7 +26,8 @@ pub struct WandManyData {
     pub messages: Vec<WandManyMessage>,
     pub artifact_links: Vec<(usize, String)>,
     pub subfolders_to_exclude: Vec<String>,
-    pub param_map: ParamMap,
+    // flat parameter maps of older project files are loaded as uncategorized
+    pub param_map: CategorizedParamMap,
 
     pub new_param_name_buffer: String,
     pub strtypes_buffer: String,
@@ -51,5 +55,8 @@ fn test_deserialize_with_legacy_value_buffers() {
         "new_param_val_buffer": {"Int": null}
     }"#;
     let data: WandManyData = serde_json::from_str(json).unwrap();
-    assert_eq!(data.param_map.get("a"), Some(&ParamVal::from(3)));
+    assert_eq!(
+        data.param_map.get(UNCATEGORIZED).and_then(|pm| pm.get("a")),
+        Some(&ParamVal::from(3))
+    );
 }

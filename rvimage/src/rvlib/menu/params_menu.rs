@@ -16,15 +16,25 @@ pub const FLOAT_LABEL: &str = "Float";
 pub const INT_LABEL: &str = "Int";
 pub const TEXT_LABEL: &str = "Text";
 pub const BOOL_LABEL: &str = "Bool";
+/// `category` shows a field for the category of the new parameter if passed.
 pub fn add_parameter_menu<'a>(
     ui: &mut Ui,
     mut new_param_name: String,
     mut new_param_val: ParamVal,
     mut existing_param_names: impl Iterator<Item = &'a String>,
+    category: Option<&mut String>,
     are_tools_active: &mut bool,
 ) -> (String, ParamVal, bool) {
     let mut added = false;
     egui::CollapsingHeader::new("Add parameter").show(ui, |ui| {
+        if let Some(category) = category {
+            ui.horizontal(|ui| {
+                ui.label("Category");
+                text_edit_singleline(ui, category, are_tools_active).on_hover_text(
+                    "empty for uncategorized, also used for parameters parsed from a string",
+                );
+            });
+        }
         ui.horizontal(|ui| {
             egui::ComboBox::from_label("")
                 .selected_text(format!(

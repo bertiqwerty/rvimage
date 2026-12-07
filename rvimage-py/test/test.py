@@ -1,25 +1,30 @@
-from copy import deepcopy
 import json
+from copy import deepcopy
 
 import cv2
 import numpy as np
-from pydantic import ValidationError
 import pytest
-
-from rvimage.collection_types import BboxAnnos, BrushAnnos, Canvas, StatsTable
-from rvimage.converters import (
-    decode_bytes_into_rgbarray,
-    extract_polys_from_mask,
-    fill_polys_on_mask,
-    mask_to_rle,
-    rle_to_mask,
-)
+from pydantic import ValidationError
 from rvimage.coco import (
     RleOrder,
     coco_rle_to_mask,
     detect_rle_order,
     iter_rle_masks,
     mask_to_coco_rle,
+)
+from rvimage.collection_types import (
+    BboxAnnos,
+    BrushAnnos,
+    Canvas,
+    StatsTable,
+    flatten_categorized_params,
+)
+from rvimage.converters import (
+    decode_bytes_into_rgbarray,
+    extract_polys_from_mask,
+    fill_polys_on_mask,
+    mask_to_rle,
+    rle_to_mask,
 )
 from rvimage.domain import BbF, BbI, Point, Poly
 
@@ -191,6 +196,14 @@ def test_stats_table_from_dataframe():
     assert table.columns == ["tool", "count", "mean"]
     assert table.data == [["bbox", 3, 1.5], ["brush", 4, None]]
     assert table.column_hints == [None, None, "mean intensity"]
+
+
+def test_flatten_categorized_params():
+    params = {"": {"a": {"Int": 1}}, "cat": {"a": {"Bool": True}, "b": {"Str": "x"}}}
+    assert flatten_categorized_params(params) == {"a": 1, "cat": {"a": True, "b": "x"}}
+    assert flatten_categorized_params({}) == {}
+    with pytest.raises(ValueError):
+        flatten_categorized_params({"": {"cat": {"Int": 1}}, "cat": {"b": {"Int": 2}}})
 
 
 def test_decode_image():
@@ -384,26 +397,26 @@ def test_coco_rle_order_detection():
     truth[3, 0] = 1
 
     # legacy RV export: row-major counts, size = [width, height], RV signature
-    old_rv = dict(
-        counts=_rle_of(truth.flatten(order="C")),
-        size=[6, 4],
-        info={"description": "created with RV Image Version v0.3.3"},
-    )
+    old_rv = {
+        "counts": _rle_of(truth.flatten(order="C")),
+        "size": [6, 4],
+        "info": {"description": "created with RV Image Version v0.3.3"},
+    }
     # new RV export: column-major, size = [height, width], explicit marker
-    new_rv = dict(
-        counts=_rle_of(truth.flatten(order="F")),
-        size=[4, 6],
-        info={
+    new_rv = {
+        "counts": _rle_of(truth.flatten(order="F")),
+        "size": [4, 6],
+        "info": {
             "description": "created with RV Image Version v0.8.0",
             "rvimage_rle_order": "column_major",
         },
-    )
+    }
     # external coco: column-major, size = [height, width], no signature
-    external = dict(
-        counts=_rle_of(truth.flatten(order="F")),
-        size=[4, 6],
-        info={"description": "Created by BASF"},
-    )
+    external = {
+        "counts": _rle_of(truth.flatten(order="F")),
+        "size": [4, 6],
+        "info": {"description": "Created by BASF"},
+    }
 
     assert detect_rle_order(old_rv["info"]) == RleOrder.ROW_MAJOR
     assert detect_rle_order(new_rv["info"]) == RleOrder.COLUMN_MAJOR

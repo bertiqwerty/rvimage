@@ -159,10 +159,64 @@ impl From<String> for ParamVal {
 // just for deserialization
 pub type ParamMapUntagged = HashMap<String, ParamValUntagged>;
 
+/// Key of the parameters without category in [`CategorizedParamMap`].
+pub const UNCATEGORIZED: &str = "";
+
+/// Parameters grouped by category. Names are unique within a category but may repeat across
+/// categories. Serialized as is, e.g., `{"": {"a": {"Int": 1}}, "cat": {"a": {"Bool": true}}}`.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(from = "CategorizedOrLegacy")]
 pub struct CategorizedParamMap {
-    // None (or "") for uncategorized; Some(name) for a category
-    pub groups: Vec<(Option<String>, ParamMap)>,
+    #[serde(flatten)]
+    data: BTreeMap<String, ParamMap>,
+}
+impl CategorizedParamMap {
+    pub fn iter(&self) -> btree_map::Iter<'_, String, ParamMap> {
+        self.data.iter()
+    }
+    pub fn get(&self, category: &str) -> Option<&ParamMap> {
+        self.data.get(category.trim())
+    }
+    /// Replaces the parameters of a category, empty categories are removed.
+    pub fn set_group(&mut self, category: &str, params: ParamMap) {
+        if params.is_empty() {
+            self.data.remove(category.trim());
+        } else {
+            self.data.insert(category.trim().to_string(), params);
+        }
+    }
+    pub fn insert(&mut self, category: &str, name: String, val: ParamVal) {
+        self.data
+            .entry(category.trim().to_string())
+            .or_default()
+            .insert(name, val);
+    }
+}
+impl IntoIterator for CategorizedParamMap {
+    type Item = (String, ParamMap);
+    type IntoIter = btree_map::IntoIter<String, ParamMap>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.data.into_iter()
+    }
+}
+// older project files contain a flat parameter map that is loaded as uncategorized
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CategorizedOrLegacy {
+    Categorized(BTreeMap<String, ParamMap>),
+    Legacy(ParamMap),
+}
+impl From<CategorizedOrLegacy> for CategorizedParamMap {
+    fn from(value: CategorizedOrLegacy) -> Self {
+        match value {
+            CategorizedOrLegacy::Categorized(data) => Self { data },
+            CategorizedOrLegacy::Legacy(params) => {
+                let mut categorized = Self::default();
+                categorized.set_group(UNCATEGORIZED, params);
+                categorized
+            }
+        }
+    }
 }
 
 // { attribute name: attribute value }
@@ -408,4 +462,31 @@ fn test_from_strtype() {
         ("n_things".to_string(), ParamVal::Int(None)),
     ]);
     assert_eq!(param_map, reference);
+}
+
+#[test]
+fn test_categorized_param_map_serde() {
+    let mut cpm = CategorizedParamMap::default();
+    cpm.insert("cat", "a".to_string(), ParamVal::from(true));
+    cpm.insert(" ", "a".to_string(), ParamVal::from(1));
+    let s = serde_json::to_string(&cpm).unwrap();
+    assert_eq!(s, r#"{"":{"a":{"Int":1}},"cat":{"a":{"Bool":true}}}"#);
+    let deserialized: CategorizedParamMap = serde_json::from_str(&s).unwrap();
+    assert_eq!(deserialized, cpm);
+
+    cpm.set_group("cat", ParamMap::new());
+    assert_eq!(
+        cpm.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
+        vec![""]
+    );
+
+    let legacy = r#"{"a": {"Int": 3}, "b": {"Float": null}}"#;
+    let deserialized: CategorizedParamMap = serde_json::from_str(legacy).unwrap();
+    let mut reference = CategorizedParamMap::default();
+    reference.insert(UNCATEGORIZED, "a".to_string(), ParamVal::from(3));
+    reference.insert(UNCATEGORIZED, "b".to_string(), ParamVal::Float(None));
+    assert_eq!(deserialized, reference);
+
+    let mixed = r#"{"a": {"Int": 3}, "cat": {"b": {"Int": 1}}}"#;
+    assert!(serde_json::from_str::<CategorizedParamMap>(mixed).is_err());
 }

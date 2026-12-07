@@ -493,6 +493,7 @@ pub fn attributes_menu(
         mem::take(&mut data.new_attr_name),
         mem::take(&mut data.new_attr_val),
         data.attr_names().iter(),
+        None,
         are_tools_active,
     );
     if add_new {
@@ -592,6 +593,7 @@ pub fn predictive_labeling_menu(
         mem::take(&mut data.new_param_name_buffer),
         mem::take(&mut data.new_param_val_buffer),
         data.parameters.keys(),
+        None,
         are_tools_active,
     );
     if add_param {

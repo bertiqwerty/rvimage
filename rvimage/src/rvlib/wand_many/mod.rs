@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     InstanceAnnotate, ToolsDataMap,
     file_util::{self, PathPair},
-    parameters::{ParamMap, ParamMapUntagged},
+    parameters::{CategorizedParamMap, ParamMap, ParamMapUntagged},
     rest_data::RestData,
     result::trace_ok_err,
     tools::{ATTRIBUTES_NAME, BBOX_NAME, BRUSH_NAME},
@@ -209,7 +209,7 @@ pub trait WandMany {
     /// # Arguments
     ///
     /// * annotations_input: all annotations for all images
-    /// * parameters: parameters that can be defined in the UI and might be
+    /// * parameters: parameters grouped by category that can be defined in the UI and might be
     ///   necessary for the predictor
     ///
     fn predict<'a>(
@@ -218,7 +218,7 @@ pub trait WandMany {
         annotations_input: WandManyAnnotationsInput<'a>,
         data: ImageDataWand<'a>,
         communication: &[WandManyMessage],
-        parameters: Option<&ParamMap>,
+        parameters: Option<&CategorizedParamMap>,
     ) -> RvResult<WandManyOutput>;
 }
 
@@ -250,7 +250,7 @@ impl WandMany for RestWandMany {
         annos_input: WandManyAnnotationsInput<'a>,
         data: ImageDataWand<'a>,
         communication: &[WandManyMessage],
-        parameters: Option<&ParamMap>,
+        parameters: Option<&CategorizedParamMap>,
     ) -> RvResult<WandManyOutput> {
         let annos_json_str = serde_json::to_string(&annos_input).map_err(to_rv)?;
         let param_json_str = serialize_or_default(parameters)?;
@@ -311,7 +311,7 @@ impl WandMany for RestWandMany {
 #[cfg(test)]
 use crate::{
     defer,
-    parameters::ParamVal,
+    parameters::{ParamVal, UNCATEGORIZED},
     test_helpers::{start_resttestserver, wait_for_server_ready},
 };
 #[cfg(test)]
@@ -396,10 +396,12 @@ fn test_testserver() {
         brush: Some(brush_dummy),
         attributes: Some(attributes),
     };
-    let mut param_map = ParamMap::new();
-    param_map.insert("a".to_string(), ParamVal::from(42));
-    param_map.insert("c".to_string(), ParamVal::from(true));
-    param_map.insert("d".to_string(), ParamVal::from("thestr".to_string()));
+    let mut param_map = CategorizedParamMap::default();
+    param_map.insert(UNCATEGORIZED, "a".to_string(), ParamVal::from(42));
+    // same name in another category
+    param_map.insert("cat", "a".to_string(), ParamVal::from(7));
+    param_map.insert("cat", "c".to_string(), ParamVal::from(true));
+    param_map.insert("cat", "d".to_string(), ParamVal::from("thestr".to_string()));
     let output = w
         .predict(
             "dummy",

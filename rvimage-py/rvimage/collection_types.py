@@ -107,7 +107,7 @@ class BboxAnnos(BaseModel):
         return data
 
     @model_validator(mode="after")
-    def check_len(self) -> "Self":
+    def check_len(self) -> Self:
         assert len(self.elts) == len(self.cat_idxs) == len(self.selected_mask)
         return self
 
@@ -126,7 +126,7 @@ class BboxAnnos(BaseModel):
         }
 
     @classmethod
-    def from_mask(cls, mask: np.ndarray, cat_idx: int) -> "BboxAnnos":
+    def from_mask(cls, mask: np.ndarray, cat_idx: int) -> Self:
         """
         Create BboxAnnos from a binary mask.
         """
@@ -165,7 +165,7 @@ class BboxAnnos(BaseModel):
             self.selected_mask.append(selected_mask)
 
     @classmethod
-    def from_elt(cls, elt: BbI | BbF | Poly, cat_idx: int) -> "BboxAnnos":
+    def from_elt(cls, elt: BbI | BbF | Poly, cat_idx: int) -> Self:
         if isinstance(elt, BbI):
             elt = BbF.from_bbi(elt)
         return cls(elts=[elt], cat_idxs=[cat_idx], selected_mask=[False])
@@ -244,19 +244,19 @@ class BrushAnnos(BaseModel):
     selected_mask: list[bool]
 
     @model_validator(mode="after")
-    def check_len(self) -> "Self":
+    def check_len(self) -> Self:
         assert len(self.elts) == len(self.cat_idxs) == len(self.selected_mask)
         return self
 
     @classmethod
-    def from_mask(cls, im_mask: np.ndarray, cat_idx: int) -> "BrushAnnos":
+    def from_mask(cls, im_mask: np.ndarray, cat_idx: int) -> Self:
         """
         Create BrushAnnos from a binary mask.
         """
         ccs, _ = find_ccs(im_mask)
         rles = [mask_to_rle(cc.im) for cc in ccs]
 
-        return BrushAnnos(
+        return cls(
             elts=[
                 Canvas(rle=rle, bb=cc.bb, intensity=1.0) for rle, cc in zip(rles, ccs)
             ],
@@ -429,6 +429,27 @@ def flatten_params(values: dict) -> dict:
             if isinstance(field_v, dict):
                 values[field_k] = next(iter(field_v.values()))
     return values
+
+
+def flatten_categorized_params(values: dict) -> dict:
+    """Flattens the categorized parameters of wand-many predictions.
+
+    RV Image sends `{"": {...}, "category": {...}}`. Uncategorized parameters under `""`
+    end up at the top level and each category becomes a nested dict, e.g.,
+    `{"": {"a": {"Int": 1}}, "cat": {"a": {"Bool": True}}}` becomes `{"a": 1, "cat": {"a": True}}`.
+    """
+    if not isinstance(values, dict):
+        return values
+    result = flatten_params(dict(values.get("", {})))
+    for category, params in values.items():
+        if category == "":
+            continue
+        if category in result:
+            raise ValueError(
+                f"category '{category}' has the same name as an uncategorized parameter"
+            )
+        result[category] = flatten_params(dict(params))
+    return result
 
 
 def flatten_list_of_params(

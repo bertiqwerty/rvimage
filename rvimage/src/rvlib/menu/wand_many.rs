@@ -15,6 +15,7 @@ use crate::{
             text_edit_singleline,
         },
     },
+    parameters::UNCATEGORIZED,
     paths_selector::PathsSelector,
     wand_many::{WandManyData, WandManyMessage},
 };
@@ -104,6 +105,7 @@ pub fn wand_many_menu<'a>(
                 let len_msgs = data.messages.len();
                 let mut idx_to_remove = None;
                 egui::CollapsingHeader::new("Parameters").show(ui, |ui| {
+                    let category = buffers.param_category.trim().to_string();
                     let mut new_param_name = mem::take(&mut data.new_param_name_buffer);
                     let mut new_param_val = mem::take(&mut data.new_param_val_buffer);
                     let add_param;
@@ -111,12 +113,17 @@ pub fn wand_many_menu<'a>(
                         ui,
                         new_param_name,
                         new_param_val,
-                        data.param_map.keys(),
+                        data.param_map
+                            .get(&category)
+                            .into_iter()
+                            .flat_map(|pm| pm.keys()),
+                        Some(&mut buffers.param_category),
                         switches.are_tools_active,
                     );
                     if add_param {
-                        tracing::info!("Adding parameter {new_param_name}");
-                        data.param_map.insert(new_param_name, new_param_val);
+                        tracing::info!("Adding parameter {new_param_name} to '{category}'");
+                        data.param_map
+                            .insert(&category, new_param_name, new_param_val);
                     } else {
                         data.new_param_name_buffer = new_param_name;
                         data.new_param_val_buffer = new_param_val;
@@ -126,25 +133,43 @@ pub fn wand_many_menu<'a>(
                         &mut data.strtypes_buffer,
                         switches.are_tools_active,
                     ) {
-                        tracing::info!("new parameter map {pmap:?}");
-                        buffers.param_value_buffers.clear();
-                        data.param_map = pmap;
+                        tracing::info!("new parameters of '{category}' {pmap:?}");
+                        buffers.param_value_buffers.remove(&category);
+                        data.param_map.set_group(&category, pmap);
                     }
-                    let params = mem::take(&mut data.param_map);
-                    let value_buffers =
-                        take_named_buffers(&params, &mut buffers.param_value_buffers);
-                    let res = existing_params_menu(
-                        ui,
-                        params,
-                        switches.are_tools_active,
-                        no_more_cols,
-                        value_buffers,
-                    );
-                    res.apply_to_named_buffers(
-                        &mut data.param_map,
-                        &mut buffers.param_value_buffers,
-                        &data.new_param_name_buffer,
-                    );
+                    for (category, mut params) in mem::take(&mut data.param_map) {
+                        let category_buffers = buffers
+                            .param_value_buffers
+                            .entry(category.clone())
+                            .or_default();
+                        let title = if category == UNCATEGORIZED {
+                            "Uncategorized"
+                        } else {
+                            &category
+                        };
+                        egui::CollapsingHeader::new(title)
+                            .id_salt(("wand_param_category", &category))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                let value_buffers = take_named_buffers(&params, category_buffers);
+                                let res = existing_params_menu(
+                                    ui,
+                                    mem::take(&mut params),
+                                    switches.are_tools_active,
+                                    no_more_cols,
+                                    value_buffers,
+                                );
+                                res.apply_to_named_buffers(
+                                    &mut params,
+                                    category_buffers,
+                                    &data.new_param_name_buffer,
+                                );
+                            });
+                        data.param_map.set_group(&category, params);
+                    }
+                    buffers
+                        .param_value_buffers
+                        .retain(|category, _| data.param_map.get(category).is_some());
                 });
                 ui.separator();
                 egui::CollapsingHeader::new("Comments").show(ui, |ui| {
