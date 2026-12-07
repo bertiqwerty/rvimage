@@ -191,6 +191,16 @@ impl CategorizedParamMap {
             .or_default()
             .insert(name, val);
     }
+    /// Adds the categories and parameters of `other`. For parameters in both, the value of
+    /// `other` wins.
+    pub fn merge(mut self, other: Self) -> Self {
+        for (category, params) in other {
+            for (name, val) in params {
+                self.insert(&category, name, val);
+            }
+        }
+        self
+    }
 }
 impl IntoIterator for CategorizedParamMap {
     type Item = (String, ParamMap);
@@ -489,4 +499,24 @@ fn test_categorized_param_map_serde() {
 
     let mixed = r#"{"a": {"Int": 3}, "cat": {"b": {"Int": 1}}}"#;
     assert!(serde_json::from_str::<CategorizedParamMap>(mixed).is_err());
+}
+
+#[test]
+fn test_categorized_merge() {
+    let mut current = CategorizedParamMap::default();
+    current.insert(UNCATEGORIZED, "a".to_string(), ParamVal::from(1));
+    current.insert("cat", "b".to_string(), ParamVal::from(2));
+    current.insert("local", "c".to_string(), ParamVal::from(3));
+    let mut server = CategorizedParamMap::default();
+    server.insert(UNCATEGORIZED, "a".to_string(), ParamVal::Int(None));
+    // type differs, server still wins
+    server.insert("cat", "b".to_string(), ParamVal::Bool(true));
+    server.insert("new", "d".to_string(), ParamVal::from(4));
+    let merged = current.merge(server);
+    let mut reference = CategorizedParamMap::default();
+    reference.insert(UNCATEGORIZED, "a".to_string(), ParamVal::Int(None));
+    reference.insert("cat", "b".to_string(), ParamVal::Bool(true));
+    reference.insert("local", "c".to_string(), ParamVal::from(3));
+    reference.insert("new", "d".to_string(), ParamVal::from(4));
+    assert_eq!(merged, reference);
 }

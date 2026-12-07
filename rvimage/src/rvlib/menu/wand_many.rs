@@ -70,6 +70,8 @@ pub fn predict(
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum WandManyMenuResult {
     Submit((Vec<PathPair>, Vec<String>)),
+    // whether to merge into the current parameters instead of replacing them
+    RequestParams(bool),
     #[default]
     Nothing,
     Cancel,
@@ -106,6 +108,31 @@ pub fn wand_many_menu<'a>(
                 let mut idx_to_remove = None;
                 egui::CollapsingHeader::new("Parameters").show(ui, |ui| {
                     let category = buffers.param_category.trim().to_string();
+                    let is_loading_params = data.is_loading_params;
+                    let to_submit = &mut to_submit;
+                    let server_ui = |ui: &mut Ui| {
+                        ui.horizontal(|ui| {
+                            if is_loading_params {
+                                ui.spinner();
+                                ui.label("loading parameters from server...");
+                            } else {
+                                if ui
+                                    .button("Merge from server")
+                                    .on_hover_text("server settings below")
+                                    .clicked()
+                                {
+                                    *to_submit = WandManyMenuResult::RequestParams(true);
+                                }
+                                if ui
+                                    .button("Replace from server")
+                                    .on_hover_text("server settings below")
+                                    .clicked()
+                                {
+                                    *to_submit = WandManyMenuResult::RequestParams(false);
+                                }
+                            }
+                        });
+                    };
                     let mut new_param_name = mem::take(&mut data.new_param_name_buffer);
                     let mut new_param_val = mem::take(&mut data.new_param_val_buffer);
                     let add_param;
@@ -117,6 +144,7 @@ pub fn wand_many_menu<'a>(
                             .get(&category)
                             .into_iter()
                             .flat_map(|pm| pm.keys()),
+                        server_ui,
                         Some(&mut buffers.param_category),
                         switches.are_tools_active,
                     );
@@ -298,7 +326,7 @@ pub fn wand_many_menu<'a>(
                     }
 
                     let msg =
-                        "header command on submit, e.g., 'uv run token.py', relative to prj-file";
+                        "header command on each request, e.g., 'uv run token.py', relative to prj-file";
                     text_edit_singleline(ui, &mut cfg.headers_cmd, switches.are_tools_active)
                         .on_hover_text(msg);
 

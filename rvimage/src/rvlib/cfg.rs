@@ -399,7 +399,7 @@ pub struct WandManyCfg {
     #[serde(default = "get_wandmany_default_timeout")]
     pub timeout_s: usize,
     pub prj_name: String,
-    /// Run on each submit; stdout is parsed like the user's `wand_many_headers`.
+    /// Run on each request; stdout is parsed like the user's `wand_many_headers`.
     #[serde(default)]
     pub headers_cmd: String,
     /// Install uv if the headers command starts with `uv` and uv is missing.

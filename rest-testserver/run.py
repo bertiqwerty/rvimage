@@ -1,5 +1,5 @@
 import json
-from typing import Annotated
+from typing import Annotated, Any
 
 import numpy as np
 from fastapi import FastAPI, File, Form, Query, Request, UploadFile, status
@@ -17,6 +17,7 @@ from rvimage.collection_types import (
     ServerResponse,
     ShapeI,
     WandManyMessage,
+    categorized_params_from_model,
     flatten_categorized_params,
 )
 from rvimage.converters import decode_bytes_into_rgbarray
@@ -153,16 +154,6 @@ async def predict_many(
     )
 
 
-@app.post("/parameter_cfg")
-async def parameter_cfg():
-    return {
-        "": {
-            "a": {"Int": None},
-            "b": {"Str": ""},
-        },
-        "cat": {
-            "a": {"Int": None},
-            "c": {"Bool": False},
-            "d": {"Str": ""},
-        },
-    }
+@app.post("/parameters")
+async def parameters() -> dict[str, dict[str, dict[str, Any]]]:
+    return categorized_params_from_model(DummyParams)

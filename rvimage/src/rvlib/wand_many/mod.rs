@@ -229,18 +229,44 @@ struct RestWandQueryParams {
     selected_file_idx: Option<usize>,
 }
 
+const PREDICT_MANY_ENDPOINT: &str = "predict_many";
+const PARAMETERS_ENDPOINT: &str = "parameters";
+
 pub struct RestWandMany {
     data: RestData,
 }
 impl RestWandMany {
     pub fn new(url: String, authorization: Option<&str>, timeout_s: usize) -> Self {
         Self {
-            data: RestData::new(url, authorization, timeout_s * 1000, "predict_many"),
+            data: RestData::new(url, authorization, timeout_s * 1000, PREDICT_MANY_ENDPOINT),
         }
     }
     pub fn add_headers(&mut self, s: &str) {
         self.data.add_headers(s);
     }
+}
+
+/// Requests the parameters a wand-many server expects from its `parameters` endpoint.
+/// The headers of the command are added to `authorization` like for predictions.
+pub fn request_parameters(
+    url: &str,
+    authorization: Option<&str>,
+    cmd_headers: Option<&str>,
+    timeout_s: usize,
+) -> RvResult<CategorizedParamMap> {
+    // the configured url might point to the prediction endpoint
+    let url = url.trim_end_matches('/');
+    let url = url.strip_suffix(PREDICT_MANY_ENDPOINT).unwrap_or(url);
+    let mut data = RestData::new(
+        url.to_string(),
+        authorization,
+        timeout_s * 1000,
+        PARAMETERS_ENDPOINT,
+    );
+    if let Some(cmd_headers) = cmd_headers {
+        data.add_headers(cmd_headers);
+    }
+    data.send::<(), _>(multipart::Form::new(), None)
 }
 
 impl WandMany for RestWandMany {
@@ -461,4 +487,14 @@ fn test_testserver() {
         Some(&param_map),
     )
     .unwrap();
+
+    let server_params =
+        request_parameters("http://127.0.0.1:8000/predict_many/", None, None, 60).unwrap();
+    let mut reference = CategorizedParamMap::default();
+    reference.insert(UNCATEGORIZED, "a".to_string(), ParamVal::Int(None));
+    reference.insert(UNCATEGORIZED, "b".to_string(), ParamVal::Str(String::new()));
+    reference.insert("cat", "a".to_string(), ParamVal::Int(None));
+    reference.insert("cat", "c".to_string(), ParamVal::Bool(false));
+    reference.insert("cat", "d".to_string(), ParamVal::Str(String::new()));
+    assert_eq!(server_params, reference);
 }

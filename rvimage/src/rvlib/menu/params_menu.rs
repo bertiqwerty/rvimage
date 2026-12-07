@@ -16,17 +16,21 @@ pub const FLOAT_LABEL: &str = "Float";
 pub const INT_LABEL: &str = "Int";
 pub const TEXT_LABEL: &str = "Text";
 pub const BOOL_LABEL: &str = "Bool";
-/// `category` shows a field for the category of the new parameter if passed.
+pub fn no_extra_ui(_: &mut Ui) {}
+/// `extra_ui` is shown at the top of the menu. `category` shows a field for the category of the
+/// new parameter if passed.
 pub fn add_parameter_menu<'a>(
     ui: &mut Ui,
     mut new_param_name: String,
     mut new_param_val: ParamVal,
     mut existing_param_names: impl Iterator<Item = &'a String>,
+    extra_ui: impl FnOnce(&mut Ui),
     category: Option<&mut String>,
     are_tools_active: &mut bool,
 ) -> (String, ParamVal, bool) {
     let mut added = false;
     egui::CollapsingHeader::new("Add parameter").show(ui, |ui| {
+        extra_ui(ui);
         if let Some(category) = category {
             ui.horizontal(|ui| {
                 ui.label("Category");
@@ -57,7 +61,10 @@ pub fn add_parameter_menu<'a>(
                     ui.selectable_value(&mut new_param_val, ParamVal::Bool(false), BOOL_LABEL);
                 });
         });
-        text_edit_singleline(ui, &mut new_param_name, are_tools_active);
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            text_edit_singleline(ui, &mut new_param_name, are_tools_active);
+        });
         if ui.button("add").clicked() {
             if existing_param_names.any(|pm| pm == &new_param_name) {
                 tracing::error!(

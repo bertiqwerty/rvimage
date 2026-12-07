@@ -4,7 +4,7 @@ use crate::{
     menu::{
         params_menu::{
             ExistingParamMenuAction, add_buffer_sorted, add_parameter_menu, existing_params_menu,
-            no_more_cols,
+            no_extra_ui, no_more_cols,
         },
         ui_util::{process_number, removable_rows},
     },
@@ -493,6 +493,7 @@ pub fn attributes_menu(
         mem::take(&mut data.new_attr_name),
         mem::take(&mut data.new_attr_val),
         data.attr_names().iter(),
+        no_extra_ui,
         None,
         are_tools_active,
     );
@@ -593,6 +594,7 @@ pub fn predictive_labeling_menu(
         mem::take(&mut data.new_param_name_buffer),
         mem::take(&mut data.new_param_val_buffer),
         data.parameters.keys(),
+        no_extra_ui,
         None,
         are_tools_active,
     );

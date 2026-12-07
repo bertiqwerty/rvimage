@@ -34,6 +34,8 @@ pub struct WandManyData {
     pub new_param_val_buffer: ParamVal,
     #[serde(skip)]
     pub is_wandmany_running: bool,
+    #[serde(skip)]
+    pub is_loading_params: bool,
     #[serde(default)]
     pub send_selected_image: bool,
 

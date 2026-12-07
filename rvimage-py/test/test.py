@@ -4,7 +4,7 @@ from copy import deepcopy
 import cv2
 import numpy as np
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from rvimage.coco import (
     RleOrder,
     coco_rle_to_mask,
@@ -17,6 +17,7 @@ from rvimage.collection_types import (
     BrushAnnos,
     Canvas,
     StatsTable,
+    categorized_params_from_model,
     flatten_categorized_params,
 )
 from rvimage.converters import (
@@ -204,6 +205,34 @@ def test_flatten_categorized_params():
     assert flatten_categorized_params({}) == {}
     with pytest.raises(ValueError):
         flatten_categorized_params({"": {"cat": {"Int": 1}}, "cat": {"b": {"Int": 2}}})
+
+
+def test_categorized_params_from_model():
+    class Cat(BaseModel):
+        b: bool = True
+        c: float | None = None
+        d: str
+
+    class Params(BaseModel):
+        a: int | None
+        cat: Cat
+
+    params = categorized_params_from_model(Params)
+    assert params == {
+        "": {"a": {"Int": None}},
+        "cat": {"b": {"Bool": True}, "c": {"Float": None}, "d": {"Str": ""}},
+    }
+    # round trip with values set
+    params["cat"]["d"] = {"Str": "x"}
+    assert Params.model_validate(flatten_categorized_params(params)) == Params(
+        a=None, cat=Cat(d="x")
+    )
+
+    class Unsupported(BaseModel):
+        a: list[int]
+
+    with pytest.raises(TypeError):
+        categorized_params_from_model(Unsupported)
 
 
 def test_decode_image():

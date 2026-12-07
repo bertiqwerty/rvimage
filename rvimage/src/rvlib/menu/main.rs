@@ -441,8 +441,20 @@ impl Menu {
                         handle_error!(ctrl.cleanup_wandserver(), self);
                     }
                 });
+                handle_error!(
+                    |loaded: bool| if loaded {
+                        // input fields must show the values of the received parameters
+                        self.text_buffers
+                            .wand_many_buffers
+                            .param_value_buffers
+                            .clear();
+                    },
+                    ctrl.check_wand_many_params(),
+                    self
+                );
                 if self.show_wandmany {
                     ctrl.data.wand_many.is_wandmany_running = ctrl.is_wandmany_running();
+                    ctrl.data.wand_many.is_loading_params = ctrl.is_loading_wandmany_params();
                     let result = wand_many_menu(
                         ui,
                         &mut ctrl.data.wand_many,
@@ -464,6 +476,8 @@ impl Menu {
                         );
                     } else if let WandManyMenuResult::Cancel = result {
                         ctrl.cancel_wandmany();
+                    } else if let WandManyMenuResult::RequestParams(merge) = result {
+                        ctrl.request_wand_many_params(merge);
                     }
                 }
                 ui.menu_button("Help", |ui| {

@@ -13,11 +13,13 @@ use crate::types::{ImageMeta, ImageMetaPair, ThumbIms};
 use crate::util::version_label;
 use crate::wand_many::{
     ImageDataWand, RestWandMany, WandMany, WandManyAnnotationsInput, WandManyData, WandManyOutput,
+    request_parameters,
 };
 use crate::world::{DataRaw, World};
 use crate::{
     cfg::Cfg,
     image_reader::ReaderFromCfg,
+    parameters::CategorizedParamMap,
     threadpool::ThreadPool,
     types::AsyncResultImage,
     wand_util::{CmdServer, WandServer},
@@ -409,6 +411,8 @@ pub struct Control {
     thumbnail_cache: HashMap<String, DynamicImage>,
     wand_server: Option<CmdServer>,
     wand_many_rx: Option<mpsc::Receiver<WandManyOutput>>,
+    // received parameters and whether to merge them into the current ones
+    wand_many_params_rx: Option<(mpsc::Receiver<RvResult<CategorizedParamMap>>, bool)>,
     upload_progress: Option<Upload>,
 }
 
@@ -1006,6 +1010,61 @@ impl Control {
     pub fn cancel_wandmany(&mut self) {
         self.wand_many_rx = None;
         tracing::info!("Wand-many cancelled. Ignoring any output from wand-many server.");
+    }
+    pub fn is_loading_wandmany_params(&self) -> bool {
+        self.wand_many_params_rx.is_some()
+    }
+    /// Requests the parameters from the wand-many server in a background thread. They are
+    /// applied by [`Self::check_wand_many_params`]. With `merge`, they are merged into the
+    /// current parameters, otherwise they replace them.
+    pub fn request_wand_many_params(&mut self, merge: bool) {
+        if self.is_loading_wandmany_params() {
+            tracing::warn!("cannot request wand parameters, already loading");
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.wand_many_params_rx = Some((rx, merge));
+        let url = self.cfg.prj.wand_many.url.clone();
+        let headers = self.cfg.usr.wand_many_headers.clone();
+        let headers_cmd =
+            Some(self.cfg.prj.wand_many.headers_cmd.clone()).filter(|cmd| !cmd.trim().is_empty());
+        let install_uv = self.cfg.prj.wand_many.install_uv;
+        let prj_path = self.cfg.current_prj_path().to_path_buf();
+        let timeout = self.cfg.prj.wand_many.timeout_s;
+        thread::spawn(move || {
+            tracing::info!("requesting parameters from wand...");
+            let params = headers_cmd
+                .map(|cmd| run_cmd(&cmd, &[], &prj_path, install_uv, None, NO_ENV, None))
+                .transpose()
+                .and_then(|cmd_headers| {
+                    request_parameters(&url, headers.as_deref(), cmd_headers.as_deref(), timeout)
+                });
+            trace_ok_err(tx.send(params));
+        });
+    }
+    /// Returns true if parameters have been received and applied.
+    pub fn check_wand_many_params(&mut self) -> RvResult<bool> {
+        if let Some((rx, merge)) = &self.wand_many_params_rx {
+            let merge = *merge;
+            match rx.try_recv() {
+                Ok(params) => {
+                    self.wand_many_params_rx = None;
+                    let params = params?;
+                    tracing::info!("received parameters from wand, merge: {merge}");
+                    let current = mem::take(&mut self.data.wand_many.param_map);
+                    self.data.wand_many.param_map =
+                        if merge { current.merge(params) } else { params };
+                    Ok(true)
+                }
+                Err(mpsc::TryRecvError::Empty) => Ok(false),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.wand_many_params_rx = None;
+                    Err(rverr!("channel of wand-many parameters disconnected"))
+                }
+            }
+        } else {
+            Ok(false)
+        }
     }
 
     pub fn export_logs(&self, dst: &Path) -> RvResult<()> {

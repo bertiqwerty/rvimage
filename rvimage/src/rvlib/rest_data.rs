@@ -52,6 +52,10 @@ impl RestData {
         while url.ends_with('/') && !url.is_empty() {
             url = url[..url.len() - 1].into();
         }
+        // without scheme, reqwest would interpret, e.g., `localhost` of `localhost:8000` as scheme
+        if !url.contains("://") {
+            url = format!("http://{url}");
+        }
 
         let url = if url.split('/').next_back() == Some(endpoint) {
             url
@@ -107,6 +111,14 @@ impl RestData {
 
 #[cfg(test)]
 use crate::cmd_runner::{NO_ENV, run_cmd};
+
+#[test]
+fn test_url_scheme() {
+    let rd = RestData::new("localhost:8000/".into(), None, 1, "ep");
+    assert_eq!(rd.url, "http://localhost:8000/ep");
+    let rd = RestData::new("https://x/ep".into(), None, 1, "ep");
+    assert_eq!(rd.url, "https://x/ep");
+}
 
 #[test]
 fn test_headers() {

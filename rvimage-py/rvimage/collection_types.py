@@ -2,7 +2,17 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable, Sequence
-from typing import TYPE_CHECKING, Protocol, Self, TypeVar
+from types import NoneType, UnionType
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Protocol,
+    Self,
+    TypeVar,
+    Union,
+    get_args,
+    get_origin,
+)
 
 import numpy as np
 from pydantic import (
@@ -11,6 +21,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic.fields import FieldInfo
 
 from rvimage.converters import (
     extract_polys_from_mask,
@@ -450,6 +461,67 @@ def flatten_categorized_params(values: dict) -> dict:
             )
         result[category] = flatten_params(dict(params))
     return result
+
+
+_PARAM_TYPE_TAGS: dict[type, str] = {
+    bool: "Bool",
+    int: "Int",
+    float: "Float",
+    str: "Str",
+}
+_EMPTY_PARAM_VALUES: dict[str, Any] = {
+    "Bool": False,
+    "Int": None,
+    "Float": None,
+    "Str": "",
+}
+
+
+def _without_none(annotation: Any) -> Any:
+    if get_origin(annotation) in (Union, UnionType):
+        args = [a for a in get_args(annotation) if a is not NoneType]
+        if len(args) == 1:
+            return args[0]
+    return annotation
+
+
+def _tagged_param(name: str, field: FieldInfo) -> dict[str, Any]:
+    annotation = _without_none(field.annotation)
+    tag = _PARAM_TYPE_TAGS.get(annotation)
+    if tag is None:
+        raise TypeError(
+            f"parameter '{name}' has unsupported type {field.annotation}, "
+            f"supported are {list(_PARAM_TYPE_TAGS)} and None"
+        )
+    default = (
+        None if field.is_required() else field.get_default(call_default_factory=True)
+    )
+    return {tag: _EMPTY_PARAM_VALUES[tag] if default is None else default}
+
+
+def categorized_params_from_model(
+    model: type[BaseModel],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Describes the parameters of a model as RV Image expects them from a wand-many server.
+
+    The inverse of `flatten_categorized_params`. Fields of type bool, int, float, or str, each
+    optionally with None, are uncategorized parameters. Fields whose type is a model are
+    categories containing the fields of that model. Defaults of fields are used as values.
+    For example, a model with `a: int | None` and `cat: Cat` where `Cat` has `b: bool = True`
+    becomes `{"": {"a": {"Int": None}}, "cat": {"b": {"Bool": True}}}`.
+    """
+    uncategorized: dict[str, dict[str, Any]] = {}
+    categories: dict[str, dict[str, dict[str, Any]]] = {}
+    for name, field in model.model_fields.items():
+        annotation = _without_none(field.annotation)
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            categories[name] = {
+                cat_name: _tagged_param(cat_name, cat_field)
+                for cat_name, cat_field in annotation.model_fields.items()
+            }
+        else:
+            uncategorized[name] = _tagged_param(name, field)
+    return ({"": uncategorized} if uncategorized else {}) | categories
 
 
 def flatten_list_of_params(
