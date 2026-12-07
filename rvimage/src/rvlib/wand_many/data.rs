@@ -25,7 +25,6 @@ pub struct WandManyData {
     pub subfolders_to_exclude: Vec<String>,
     pub param_map: ParamMap,
 
-    pub param_value_buffers: Vec<String>,
     pub new_param_name_buffer: String,
     pub strtypes_buffer: String,
     pub new_param_val_buffer: ParamVal,
@@ -37,4 +36,20 @@ pub struct WandManyData {
     // will be persisted in the user cfg
     #[serde(skip)]
     pub wandmany_headers: Option<String>,
+}
+
+#[test]
+fn test_deserialize_with_legacy_value_buffers() {
+    let json = r#"{
+        "messages": [],
+        "artifact_links": [],
+        "subfolders_to_exclude": [],
+        "param_map": {"a": {"Int": 3}},
+        "param_value_buffers": ["3"],
+        "new_param_name_buffer": "",
+        "strtypes_buffer": "",
+        "new_param_val_buffer": {"Int": null}
+    }"#;
+    let data: WandManyData = serde_json::from_str(json).unwrap();
+    assert_eq!(data.param_map.get("a"), Some(&ParamVal::from(3)));
 }

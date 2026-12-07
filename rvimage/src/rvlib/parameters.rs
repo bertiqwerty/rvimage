@@ -159,6 +159,12 @@ impl From<String> for ParamVal {
 // just for deserialization
 pub type ParamMapUntagged = HashMap<String, ParamValUntagged>;
 
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct CategorizedParamMap {
+    // None (or "") for uncategorized; Some(name) for a category
+    pub groups: Vec<(Option<String>, ParamMap)>,
+}
+
 // { attribute name: attribute value }
 #[derive(Deserialize, Serialize, Debug, Clone, Default)]
 pub struct ParamMap {

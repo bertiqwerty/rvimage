@@ -7,8 +7,8 @@ use crate::{
     menu::{
         main::WandManyMenuBuffers,
         params_menu::{
-            add_buffer_sorted, add_parameter_menu, existing_params_menu, no_more_cols,
-            parammap_from_strtypes,
+            add_parameter_menu, existing_params_menu, no_more_cols, parammap_from_strtypes,
+            take_named_buffers,
         },
         ui_util::{
             button_confirmed, process_number, removable_rows, slider, text_edit_multiline,
@@ -116,12 +116,6 @@ pub fn wand_many_menu<'a>(
                     );
                     if add_param {
                         tracing::info!("Adding parameter {new_param_name}");
-                        add_buffer_sorted(
-                            &data.param_map,
-                            &new_param_name,
-                            "".to_string(),
-                            &mut data.param_value_buffers,
-                        );
                         data.param_map.insert(new_param_name, new_param_val);
                     } else {
                         data.new_param_name_buffer = new_param_name;
@@ -133,11 +127,12 @@ pub fn wand_many_menu<'a>(
                         switches.are_tools_active,
                     ) {
                         tracing::info!("new parameter map {pmap:?}");
-                        data.param_value_buffers = vec!["".into(); pmap.len()];
+                        buffers.param_value_buffers.clear();
                         data.param_map = pmap;
                     }
                     let params = mem::take(&mut data.param_map);
-                    let value_buffers = mem::take(&mut data.param_value_buffers);
+                    let value_buffers =
+                        take_named_buffers(&params, &mut buffers.param_value_buffers);
                     let res = existing_params_menu(
                         ui,
                         params,
@@ -145,9 +140,9 @@ pub fn wand_many_menu<'a>(
                         no_more_cols,
                         value_buffers,
                     );
-                    res.apply(
+                    res.apply_to_named_buffers(
                         &mut data.param_map,
-                        &mut data.param_value_buffers,
+                        &mut buffers.param_value_buffers,
                         &data.new_param_name_buffer,
                     );
                 });

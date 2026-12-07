@@ -146,3 +146,13 @@ async def predict_many(
         new_bbox_labels=annos.bbox.labelinfo,
         new_brush_labels=annos.brush.labelinfo,
     )
+
+
+@app.post("/parameter_cfg")
+async def parameter_cfg():
+    return {
+        "a": {"Int": None},
+        "b": {"Str": ""},
+        "c": {"Bool": False},
+        "d": {"Str": ""},
+    }

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use egui::Ui;
 
 use crate::{
@@ -107,6 +109,19 @@ pub enum ExistingParamMenuAction {
     None,
 }
 
+/// Renaming to an empty or already existing name would lose a parameter value.
+fn is_rename_allowed(param_map: &ParamMap, from_name: &str, to_name: &str) -> bool {
+    if to_name.trim().is_empty() {
+        tracing::warn!("Cannot rename {from_name}, the new name is empty.");
+        false
+    } else if param_map.contains(to_name) {
+        tracing::warn!("Cannot rename {from_name} to {to_name}. {to_name} already exists.");
+        false
+    } else {
+        true
+    }
+}
+
 #[derive(Default)]
 pub struct ExistingParamMenuResult {
     pub action: ExistingParamMenuAction,
@@ -133,7 +148,9 @@ impl ExistingParamMenuResult {
             }
             ExistingParamMenuAction::Rename(idx) => {
                 let name = param_map.keys().nth(idx).cloned();
-                if let Some(name) = name {
+                if let Some(name) = name
+                    && is_rename_allowed(param_map, &name, new_param_name_buffer)
+                {
                     let value = param_map.remove(&name).unwrap();
                     let value_buffer = param_value_buffers.remove(idx);
                     add_buffer_sorted(
@@ -148,6 +165,60 @@ impl ExistingParamMenuResult {
             ExistingParamMenuAction::None => (),
         };
     }
+    /// Like [`Self::apply`] but for value buffers keyed by parameter name.
+    pub fn apply_to_named_buffers(
+        self,
+        param_map: &mut ParamMap,
+        param_value_buffers: &mut HashMap<String, String>,
+        new_param_name_buffer: &str,
+    ) {
+        let names = self.param_map.keys().cloned().collect::<Vec<_>>();
+        *param_value_buffers = names.iter().cloned().zip(self.buffers).collect();
+        *param_map = self.param_map;
+        match self.action {
+            ExistingParamMenuAction::Remove(idx) => {
+                if let Some(name) = names.get(idx) {
+                    param_map.remove(name);
+                    param_value_buffers.remove(name);
+                }
+            }
+            ExistingParamMenuAction::Rename(idx) => {
+                if let Some(name) = names.get(idx)
+                    && is_rename_allowed(param_map, name, new_param_name_buffer)
+                    && let Some(value) = param_map.remove(name)
+                {
+                    if let Some(value_buffer) = param_value_buffers.remove(name) {
+                        param_value_buffers.insert(new_param_name_buffer.to_string(), value_buffer);
+                    }
+                    param_map.insert(new_param_name_buffer.to_string(), value);
+                }
+            }
+            ExistingParamMenuAction::None => (),
+        };
+    }
+}
+
+/// Makes the buffers contain exactly the parameters of `param_map`. Missing buffers are
+/// initialized from the parameter values, since an empty numeric buffer resets the value.
+pub fn sync_named_buffers(param_map: &ParamMap, param_value_buffers: &mut HashMap<String, String>) {
+    param_value_buffers.retain(|name, _| param_map.contains(name));
+    for (name, val) in param_map.iter() {
+        param_value_buffers
+            .entry(name.clone())
+            .or_insert_with(|| val.to_string());
+    }
+}
+
+/// Buffers in the order of `param_map` as expected by [`existing_params_menu`].
+pub fn take_named_buffers(
+    param_map: &ParamMap,
+    param_value_buffers: &mut HashMap<String, String>,
+) -> Vec<String> {
+    sync_named_buffers(param_map, param_value_buffers);
+    param_map
+        .keys()
+        .map(|name| param_value_buffers.remove(name).unwrap_or_default())
+        .collect()
 }
 
 pub fn existing_params_menu(
@@ -243,6 +314,39 @@ pub fn existing_params_menu(
 }
 
 #[test]
+fn test_rename_rejects_empty_and_existing_names() {
+    let reference = ParamMap::from([
+        ("a".to_string(), ParamVal::from(1)),
+        ("b".to_string(), ParamVal::from(2)),
+    ]);
+    let make_result = || ExistingParamMenuResult {
+        action: ExistingParamMenuAction::Rename(0),
+        buffers: vec!["1".to_string(), "2".to_string()],
+        has_value_changed: true,
+        param_map: reference.clone(),
+    };
+    for new_name in ["b", "", "  "] {
+        let mut param_map = ParamMap::new();
+        let mut buffers = vec![];
+        make_result().apply(&mut param_map, &mut buffers, &new_name.to_string());
+        assert_eq!(param_map, reference);
+        assert_eq!(buffers, vec!["1", "2"]);
+
+        let mut param_map = ParamMap::new();
+        let mut named_buffers = HashMap::new();
+        make_result().apply_to_named_buffers(&mut param_map, &mut named_buffers, new_name);
+        assert_eq!(param_map, reference);
+        assert_eq!(
+            named_buffers,
+            HashMap::from([
+                ("a".to_string(), "1".to_string()),
+                ("b".to_string(), "2".to_string()),
+            ])
+        );
+    }
+}
+
+#[test]
 fn test_add_buffer_sorted() {
     let mut param_map = ParamMap::new();
     let mut value_buffers = Vec::new();
@@ -270,5 +374,53 @@ fn test_add_buffer_sorted() {
     assert_eq!(
         value_buffers,
         vec!["1".to_string(), "2".to_string(), "3".to_string()]
+    );
+}
+
+#[test]
+fn test_named_buffers() {
+    let mut param_map = ParamMap::from([
+        ("a".to_string(), ParamVal::from(1)),
+        ("b".to_string(), ParamVal::Float(None)),
+        ("c".to_string(), ParamVal::from(2.5)),
+    ]);
+    let mut buffers = HashMap::from([("stale".to_string(), "x".to_string())]);
+    let taken = take_named_buffers(&param_map, &mut buffers);
+    // missing buffers are initialized from the values, otherwise numbers would be reset
+    assert_eq!(taken, vec!["1", "", "2.5"]);
+
+    let mut result = ExistingParamMenuResult {
+        action: ExistingParamMenuAction::Rename(0),
+        buffers: taken.clone(),
+        has_value_changed: true,
+        param_map: param_map.clone(),
+    };
+    result.apply_to_named_buffers(&mut param_map, &mut buffers, "z");
+    assert_eq!(param_map.keys().collect::<Vec<_>>(), vec!["b", "c", "z"]);
+    assert_eq!(param_map.get("z"), Some(&ParamVal::from(1)));
+    assert_eq!(
+        buffers,
+        HashMap::from([
+            ("b".to_string(), "".to_string()),
+            ("c".to_string(), "2.5".to_string()),
+            ("z".to_string(), "1".to_string()),
+        ])
+    );
+
+    let taken = take_named_buffers(&param_map, &mut buffers);
+    result = ExistingParamMenuResult {
+        action: ExistingParamMenuAction::Remove(1),
+        buffers: taken,
+        has_value_changed: true,
+        param_map: param_map.clone(),
+    };
+    result.apply_to_named_buffers(&mut param_map, &mut buffers, "");
+    assert_eq!(param_map.keys().collect::<Vec<_>>(), vec!["b", "z"]);
+    assert_eq!(
+        buffers,
+        HashMap::from([
+            ("b".to_string(), "".to_string()),
+            ("z".to_string(), "1".to_string()),
+        ])
     );
 }

@@ -22,6 +22,7 @@ use crate::{
 use egui::{Popup, Response, RichText, Ui};
 use rvimage_domain::{RvResult, rverr};
 use std::{
+    collections::HashMap,
     mem,
     path::{Path, PathBuf},
 };
@@ -171,6 +172,8 @@ pub struct WandManyMenuBuffers {
     pub comment: String,
     pub exclfolder: String,
     pub timeout: String,
+    // parameter name -> text of the value input field
+    pub param_value_buffers: HashMap<String, String>,
 }
 #[derive(Default)]
 pub struct TextBuffers {
