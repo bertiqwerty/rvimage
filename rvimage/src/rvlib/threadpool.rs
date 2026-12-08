@@ -1,6 +1,6 @@
 #![allow(clippy::indexing_slicing)]
 use rvimage_domain::{RvError, RvResult, to_rv};
-use tracing::{error, info};
+use tracing::{debug, error, info};
 
 use std::{
     fmt::{self, Debug, Formatter},
@@ -110,7 +110,7 @@ impl<T: Send + 'static> ThreadPool<T> {
             txs_to_pool.push(tx_to_pool);
             let tx = tx_from_pool.clone();
             let thread = move || -> RvResult<()> {
-                info!("spawning thread {idx_thread}");
+                debug!("spawning thread {idx_thread}");
                 loop {
                     let received_msg = rx_to_pool.recv().map_err(to_rv)?;
                     match received_msg {

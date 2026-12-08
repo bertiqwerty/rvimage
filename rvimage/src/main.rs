@@ -230,6 +230,36 @@ fn add_thumb_ims<'a>(
     clicked_file_label
 }
 
+/// Resizable panel below the image with the last log lines.
+fn show_log_panel(ui: &mut egui::Ui) {
+    const VISIBLE_LINES: f32 = 3.0;
+    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    let spacing = ui.spacing().item_spacing.y;
+    let margin = 2.0 * ui.spacing().window_margin.topf();
+    egui::Panel::bottom("log_panel")
+        .resizable(true)
+        .default_size(VISIBLE_LINES * (row_height + spacing) + margin)
+        .min_size(row_height + margin)
+        .show(ui, |ui| {
+            // copy to not hold the lock while drawing
+            let lines = tracing_setup::with_gui_log(|lines| lines.clone());
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    for (level, line) in lines {
+                        let text = egui::RichText::new(line).monospace();
+                        let text = match level {
+                            tracing::Level::ERROR => text.color(ui.visuals().error_fg_color),
+                            tracing::Level::WARN => text.color(ui.visuals().warn_fg_color),
+                            _ => text,
+                        };
+                        ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Wrap));
+                    }
+                });
+        });
+}
+
 const N_LAST_ITERATIONS: usize = 3;
 
 #[derive(Default)]
@@ -796,6 +826,7 @@ impl eframe::App for RvImageApp {
             };
             ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
             let mut zoom_box_update = false;
+            show_log_panel(ui);
             egui::CentralPanel::default().show(ui, |ui| {
                 egui::ScrollArea::both().show(ui, |ui| {
                     if self.check_view_resolution(ui) {
