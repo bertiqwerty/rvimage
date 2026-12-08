@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
-use egui::Ui;
+use egui::{Align, Label, Layout, Ui};
 
 use crate::{
     menu::ui_util::{
-        removable_rows, text_edit_multiline, text_edit_singleline, update_numeric_attribute,
+        button_confirmed, nth_row_idx, text_edit_multiline, text_edit_singleline,
+        update_numeric_attribute,
     },
     parameters::{ParamMap, ParamVal},
 };
@@ -247,89 +248,122 @@ pub fn existing_params_menu(
     mut more_cols: impl FnMut(&mut Ui, bool, usize, ParamVal) -> bool,
     mut param_value_buffers: Vec<String>,
 ) -> ExistingParamMenuResult {
+    // shares of the row width left for name and value after the delete button and the
+    // trailing columns, i.e., more_cols and rename
+    const NAME_SHARE: f32 = 0.45;
+    // a fixed width cell that also stretches text edits to its width, natural size without width
+    fn cell<R>(ui: &mut Ui, width: Option<f32>, add: impl FnOnce(&mut Ui) -> R) -> R {
+        let Some(width) = width else {
+            return add(ui);
+        };
+        let size = egui::vec2(width, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().text_edit_width = width;
+            add(ui)
+        })
+        .inner
+    }
+    const DELETE_LABEL: &str = "x";
+    // the width of the trailing columns is only known after drawing them, so we use the one of
+    // the last frame
+    let trailing_width_id = ui.make_persistent_id("param_rows_trailing_width");
+    let last_trailing_width = ui.ctx().data(|d| d.get_temp::<f32>(trailing_width_id));
+    let mut trailing_width = 0.0f32;
+
     let mut result = ExistingParamMenuResult::default();
     let n_attrs = attr_map.len();
-    egui::Grid::new("attributes_grid")
-        .num_columns(4)
-        .show(ui, |ui| {
-            let to_be_removed = removable_rows(ui, n_attrs, |ui, idx_row| {
-                let attr_name = attr_map
-                    .keys()
-                    .nth(idx_row)
-                    .unwrap_or_else(|| {
-                        panic!("BUG! could not find idx {idx_row} in params of {attr_map:?}")
-                    })
-                    .clone();
-                if let Some(param_buffer) = param_value_buffers.get_mut(idx_row) {
-                    ui.label(&attr_name);
-                    let mut input_changed = false;
-                    match attr_map.get_mut(&attr_name) {
-                        Some(ParamVal::Bool(b)) => {
-                            if ui.checkbox(b, "").changed() {
-                                input_changed = true;
-                            }
-                        }
-                        Some(ParamVal::Float(x)) => {
-                            input_changed = update_numeric_attribute(
-                                ui,
-                                are_tools_active,
-                                x,
-                                FLOAT_LABEL,
-                                param_buffer,
-                            );
-                        }
-                        Some(ParamVal::Int(x)) => {
-                            input_changed = update_numeric_attribute(
-                                ui,
-                                are_tools_active,
-                                x,
-                                INT_LABEL,
-                                param_buffer,
-                            );
-                        }
-                        Some(ParamVal::Str(s)) => {
-                            input_changed = text_edit_singleline(ui, s, are_tools_active)
-                                .on_hover_text(TEXT_LABEL)
-                                .changed();
-                        }
-                        None => {
-                            tracing::warn!("attr_map does not contain {attr_name}");
-                        }
-                    }
-                    if let Some(attr_val) = attr_map.get(&attr_name)
-                        && more_cols(ui, input_changed, idx_row, attr_val.clone())
-                    {
-                        result.has_value_changed = true;
-                    }
-
-                    let tip = "to whatever is written in the add-text-field above";
-                    if ui.button("rename").on_hover_text(tip).clicked() {
-                        result.action = ExistingParamMenuAction::Rename(idx_row);
-                        result.has_value_changed = true;
-                    }
-                    ui.end_row();
-                }
-            });
-            result.buffers = param_value_buffers;
-            if let Some(tbr) = to_be_removed {
-                result.action = ExistingParamMenuAction::Remove(tbr);
+    for idx_row in 0..n_attrs {
+        let attr_name = attr_map
+            .keys()
+            .nth(idx_row)
+            .unwrap_or_else(|| {
+                panic!("BUG! could not find idx {idx_row} in params of {attr_map:?}")
+            })
+            .clone();
+        let Some(param_buffer) = param_value_buffers.get_mut(idx_row) else {
+            continue;
+        };
+        ui.horizontal(|ui| {
+            let msg = format!("Are you sure to delete the {} row?", nth_row_idx(idx_row));
+            if button_confirmed(ui, DELETE_LABEL, "Delete", msg) {
+                result.action = ExistingParamMenuAction::Remove(idx_row);
             }
-        });
-    for (name, val) in attr_map.iter_mut() {
-        if let ParamVal::Str(s) = val {
-            egui::CollapsingHeader::new(format!("Edit {name}")).show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let input_changed = text_edit_multiline(ui, s, are_tools_active)
+            // space between name, value, and the trailing columns
+            let spacing = 2.0 * ui.spacing().item_spacing.x;
+            let free_width =
+                last_trailing_width.map(|tw| (ui.available_width() - tw - spacing).max(0.0));
+            let name_width = free_width.map(|w| w * NAME_SHARE);
+            let value_width = free_width.map(|w| w * (1.0 - NAME_SHARE));
+            cell(ui, name_width, |ui| {
+                ui.add(Label::new(&attr_name).truncate());
+            });
+            let mut input_changed = false;
+            cell(ui, value_width, |ui| match attr_map.get_mut(&attr_name) {
+                Some(ParamVal::Bool(b)) => {
+                    input_changed = ui.checkbox(b, "").changed();
+                }
+                Some(ParamVal::Float(x)) => {
+                    input_changed = update_numeric_attribute(
+                        ui,
+                        are_tools_active,
+                        x,
+                        FLOAT_LABEL,
+                        param_buffer,
+                    );
+                }
+                Some(ParamVal::Int(x)) => {
+                    input_changed =
+                        update_numeric_attribute(ui, are_tools_active, x, INT_LABEL, param_buffer);
+                }
+                Some(ParamVal::Str(s)) => {
+                    input_changed = text_edit_singleline(ui, s, are_tools_active)
                         .on_hover_text(TEXT_LABEL)
                         .changed();
-                    if input_changed {
-                        result.has_value_changed = true;
-                    }
+                }
+                None => {
+                    tracing::warn!("attr_map does not contain {attr_name}");
+                }
+            });
+            let trailing_start = ui.cursor().left();
+            if let Some(attr_val) = attr_map.get(&attr_name)
+                && more_cols(ui, input_changed, idx_row, attr_val.clone())
+            {
+                result.has_value_changed = true;
+            }
+            let tip = "to whatever is written in the add-text-field above";
+            if ui.button("rename").on_hover_text(tip).clicked() {
+                result.action = ExistingParamMenuAction::Rename(idx_row);
+                result.has_value_changed = true;
+            }
+            trailing_width = trailing_width.max(ui.min_rect().right() - trailing_start);
+        });
+        if let Some(ParamVal::Str(s)) = attr_map.get_mut(&attr_name) {
+            ui.horizontal(|ui| {
+                // invisible delete button to start below the name column
+                ui.add_visible(false, egui::Button::new(DELETE_LABEL));
+                ui.vertical(|ui| {
+                    egui::CollapsingHeader::new("edit")
+                        .id_salt(("edit_str_param", &attr_name))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().text_edit_width = ui.available_width();
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                if text_edit_multiline(ui, s, are_tools_active)
+                                    .on_hover_text(TEXT_LABEL)
+                                    .changed()
+                                {
+                                    result.has_value_changed = true;
+                                }
+                            });
+                        });
                 });
             });
         }
     }
+    result.buffers = param_value_buffers;
     result.param_map = attr_map;
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(trailing_width_id, trailing_width));
     result
 }
 

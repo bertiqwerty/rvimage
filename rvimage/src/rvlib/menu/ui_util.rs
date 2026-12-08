@@ -164,7 +164,7 @@ where
     }
 }
 
-fn nth_row_idx(idx: usize) -> String {
+pub fn nth_row_idx(idx: usize) -> String {
     let idx_based_on_1 = idx + 1;
     let nth = match idx_based_on_1 % 100 {
         11..=13 => "th",
