@@ -18,7 +18,7 @@ from rvimage.collection_types import (
     ShapeI,
     WandManyMessage,
     categorized_params_from_model,
-    flatten_categorized_params,
+    untag_params,
 )
 from rvimage.converters import decode_bytes_into_rgbarray
 from rvimage.domain import BbF
@@ -78,10 +78,15 @@ async def predict(
     return oad
 
 
+class DummySubParams(BaseModel):
+    e: float | None = None
+
+
 class DummyCategoryParams(BaseModel):
     a: int
     c: bool
     d: str
+    sub: DummySubParams
 
 
 class DummyParams(BaseModel):
@@ -91,8 +96,8 @@ class DummyParams(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def flatten(cls, v):
-        return flatten_categorized_params(v)
+    def untag(cls, v):
+        return untag_params(v)
 
 
 class AttributeMap(BaseModel):
@@ -155,5 +160,5 @@ async def predict_many(
 
 
 @app.get("/parameters")
-async def parameters() -> dict[str, dict[str, dict[str, Any]]]:
+async def parameters() -> dict[str, Any]:
     return categorized_params_from_model(DummyParams)

@@ -442,27 +442,6 @@ def flatten_params(values: dict) -> dict:
     return values
 
 
-def flatten_categorized_params(values: dict) -> dict:
-    """Flattens the categorized parameters of wand-many predictions.
-
-    RV Image sends `{"": {...}, "category": {...}}`. Uncategorized parameters under `""`
-    end up at the top level and each category becomes a nested dict, e.g.,
-    `{"": {"a": {"Int": 1}}, "cat": {"a": {"Bool": True}}}` becomes `{"a": 1, "cat": {"a": True}}`.
-    """
-    if not isinstance(values, dict):
-        return values
-    result = flatten_params(dict(values.get("", {})))
-    for category, params in values.items():
-        if category == "":
-            continue
-        if category in result:
-            raise ValueError(
-                f"category '{category}' has the same name as an uncategorized parameter"
-            )
-        result[category] = flatten_params(dict(params))
-    return result
-
-
 _PARAM_TYPE_TAGS: dict[type, str] = {
     bool: "Bool",
     int: "Int",
@@ -475,6 +454,31 @@ _EMPTY_PARAM_VALUES: dict[str, Any] = {
     "Float": None,
     "Str": "",
 }
+
+
+def _is_tagged_param(value: Any) -> bool:
+    # entries of categories are always dicts, so a category is never a tagged parameter
+    if not isinstance(value, dict) or len(value) != 1:
+        return False
+    tag, inner = next(iter(value.items()))
+    return tag in _EMPTY_PARAM_VALUES and not isinstance(inner, dict)
+
+
+def untag_params(values: dict) -> dict:
+    """Removes the type tags of the parameters of wand-many predictions.
+
+    RV Image sends parameters as `{"Int": 1}`, `{"Bool": True}`, ..., in arbitrarily nested
+    categories. The values are unwrapped and categories stay nested dicts, e.g.,
+    `{"a": {"Int": 1}, "cat": {"b": {"Bool": True}}}` becomes `{"a": 1, "cat": {"b": True}}`.
+    """
+    if not isinstance(values, dict):
+        return values
+    return {
+        name: next(iter(value.values()))
+        if _is_tagged_param(value)
+        else untag_params(value)
+        for name, value in values.items()
+    }
 
 
 def _without_none(annotation: Any) -> Any:
@@ -499,29 +503,23 @@ def _tagged_param(name: str, field: FieldInfo) -> dict[str, Any]:
     return {tag: _EMPTY_PARAM_VALUES[tag] if default is None else default}
 
 
-def categorized_params_from_model(
-    model: type[BaseModel],
-) -> dict[str, dict[str, dict[str, Any]]]:
+def categorized_params_from_model(model: type[BaseModel]) -> dict[str, Any]:
     """Describes the parameters of a model as RV Image expects them from a wand-many server.
 
-    The inverse of `flatten_categorized_params`. Fields of type bool, int, float, or str, each
-    optionally with None, are uncategorized parameters. Fields whose type is a model are
-    categories containing the fields of that model. Defaults of fields are used as values.
-    For example, a model with `a: int | None` and `cat: Cat` where `Cat` has `b: bool = True`
-    becomes `{"": {"a": {"Int": None}}, "cat": {"b": {"Bool": True}}}`.
+    The inverse of `untag_params`. Fields of type bool, int, float, or str, each
+    optionally with None, are parameters. Fields whose type is a model are categories
+    containing the fields of that model, nested as deeply as the models. Defaults of fields
+    are used as values. For example, a model with `a: int | None` and `cat: Cat` where `Cat`
+    has `b: bool = True` becomes `{"a": {"Int": None}, "cat": {"b": {"Bool": True}}}`.
     """
-    uncategorized: dict[str, dict[str, Any]] = {}
-    categories: dict[str, dict[str, dict[str, Any]]] = {}
+    result: dict[str, Any] = {}
     for name, field in model.model_fields.items():
         annotation = _without_none(field.annotation)
         if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-            categories[name] = {
-                cat_name: _tagged_param(cat_name, cat_field)
-                for cat_name, cat_field in annotation.model_fields.items()
-            }
+            result[name] = categorized_params_from_model(annotation)
         else:
-            uncategorized[name] = _tagged_param(name, field)
-    return ({"": uncategorized} if uncategorized else {}) | categories
+            result[name] = _tagged_param(name, field)
+    return result
 
 
 def flatten_list_of_params(

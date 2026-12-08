@@ -35,7 +35,9 @@ pub fn add_parameter_menu<'a>(
             ui.horizontal(|ui| {
                 ui.label("Category");
                 text_edit_singleline(ui, category, are_tools_active).on_hover_text(
-                    "empty for uncategorized, also used for parameters parsed from a string",
+                    "path of the category with nested categories separated by '/', e.g., \
+                     'cat/sub', empty for no category, also used for parameters parsed from a \
+                     string",
                 );
             });
         }

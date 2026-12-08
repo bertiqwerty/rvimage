@@ -337,7 +337,7 @@ impl WandMany for RestWandMany {
 #[cfg(test)]
 use crate::{
     defer,
-    parameters::{ParamVal, UNCATEGORIZED},
+    parameters::ParamVal,
     test_helpers::{start_resttestserver, wait_for_server_ready},
 };
 #[cfg(test)]
@@ -423,11 +423,15 @@ fn test_testserver() {
         attributes: Some(attributes),
     };
     let mut param_map = CategorizedParamMap::default();
-    param_map.insert(UNCATEGORIZED, "a".to_string(), ParamVal::from(42));
+    let mut insert = |path: &str, name: &str, val: ParamVal| {
+        param_map.insert(path, name.to_string(), val).unwrap();
+    };
+    insert("", "a", ParamVal::from(42));
     // same name in another category
-    param_map.insert("cat", "a".to_string(), ParamVal::from(7));
-    param_map.insert("cat", "c".to_string(), ParamVal::from(true));
-    param_map.insert("cat", "d".to_string(), ParamVal::from("thestr".to_string()));
+    insert("cat", "a", ParamVal::from(7));
+    insert("cat", "c", ParamVal::from(true));
+    insert("cat", "d", ParamVal::from("thestr".to_string()));
+    insert("cat/sub", "e", ParamVal::from(1.5));
     let output = w
         .predict(
             "dummy",
@@ -491,10 +495,14 @@ fn test_testserver() {
     let server_params =
         request_parameters("http://127.0.0.1:8000/predict_many/", None, None, 60).unwrap();
     let mut reference = CategorizedParamMap::default();
-    reference.insert(UNCATEGORIZED, "a".to_string(), ParamVal::Int(None));
-    reference.insert(UNCATEGORIZED, "b".to_string(), ParamVal::Str(String::new()));
-    reference.insert("cat", "a".to_string(), ParamVal::Int(None));
-    reference.insert("cat", "c".to_string(), ParamVal::Bool(false));
-    reference.insert("cat", "d".to_string(), ParamVal::Str(String::new()));
+    let mut insert = |path: &str, name: &str, val: ParamVal| {
+        reference.insert(path, name.to_string(), val).unwrap();
+    };
+    insert("", "a", ParamVal::Int(None));
+    insert("", "b", ParamVal::Str(String::new()));
+    insert("cat", "a", ParamVal::Int(None));
+    insert("cat", "c", ParamVal::Bool(false));
+    insert("cat", "d", ParamVal::Str(String::new()));
+    insert("cat/sub", "e", ParamVal::Float(None));
     assert_eq!(server_params, reference);
 }

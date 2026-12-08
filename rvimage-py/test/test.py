@@ -18,7 +18,7 @@ from rvimage.collection_types import (
     Canvas,
     StatsTable,
     categorized_params_from_model,
-    flatten_categorized_params,
+    untag_params,
 )
 from rvimage.converters import (
     decode_bytes_into_rgbarray,
@@ -199,19 +199,31 @@ def test_stats_table_from_dataframe():
     assert table.column_hints == [None, None, "mean intensity"]
 
 
-def test_flatten_categorized_params():
-    params = {"": {"a": {"Int": 1}}, "cat": {"a": {"Bool": True}, "b": {"Str": "x"}}}
-    assert flatten_categorized_params(params) == {"a": 1, "cat": {"a": True, "b": "x"}}
-    assert flatten_categorized_params({}) == {}
-    with pytest.raises(ValueError):
-        flatten_categorized_params({"": {"cat": {"Int": 1}}, "cat": {"b": {"Int": 2}}})
+def test_untag_params():
+    params = {
+        "a": {"Int": 1},
+        "cat": {
+            "a": {"Bool": True},
+            # parameter and category named like a tag
+            "Str": {"Str": "x"},
+            "Int": {"b": {"Float": None}},
+        },
+    }
+    assert untag_params(params) == {
+        "a": 1,
+        "cat": {"a": True, "Str": "x", "Int": {"b": None}},
+    }
+    assert untag_params({}) == {}
 
 
 def test_categorized_params_from_model():
+    class Sub(BaseModel):
+        e: float | None = None
+
     class Cat(BaseModel):
         b: bool = True
-        c: float | None = None
         d: str
+        sub: Sub
 
     class Params(BaseModel):
         a: int | None
@@ -219,13 +231,14 @@ def test_categorized_params_from_model():
 
     params = categorized_params_from_model(Params)
     assert params == {
-        "": {"a": {"Int": None}},
-        "cat": {"b": {"Bool": True}, "c": {"Float": None}, "d": {"Str": ""}},
+        "a": {"Int": None},
+        "cat": {"b": {"Bool": True}, "d": {"Str": ""}, "sub": {"e": {"Float": None}}},
     }
     # round trip with values set
     params["cat"]["d"] = {"Str": "x"}
-    assert Params.model_validate(flatten_categorized_params(params)) == Params(
-        a=None, cat=Cat(d="x")
+    params["cat"]["sub"]["e"] = {"Float": 1.5}
+    assert Params.model_validate(untag_params(params)) == Params(
+        a=None, cat=Cat(d="x", sub=Sub(e=1.5))
     )
 
     class Unsupported(BaseModel):

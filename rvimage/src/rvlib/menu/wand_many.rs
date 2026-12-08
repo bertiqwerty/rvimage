@@ -1,5 +1,8 @@
 use egui::Ui;
-use std::mem;
+use std::{
+    collections::{BTreeMap, HashMap},
+    mem,
+};
 
 use crate::{
     cfg::WandManyCfg,
@@ -7,18 +10,80 @@ use crate::{
     menu::{
         main::WandManyMenuBuffers,
         params_menu::{
-            add_parameter_menu, existing_params_menu, no_more_cols, parammap_from_strtypes,
-            take_named_buffers,
+            ExistingParamMenuAction, add_parameter_menu, existing_params_menu, no_more_cols,
+            parammap_from_strtypes, take_named_buffers,
         },
         ui_util::{
             button_confirmed, process_number, removable_rows, slider, text_edit_multiline,
             text_edit_singleline,
         },
     },
-    parameters::UNCATEGORIZED,
+    parameters::{CATEGORY_SEPARATOR, CategorizedParamMap, normalize_category_path},
     paths_selector::PathsSelector,
+    result::trace_ok_err,
     wand_many::{WandManyData, WandManyMessage},
 };
+
+/// Shows the parameters of `params` followed by a collapsible section per sub-category.
+/// `path` is the category path of `params` and the key of its value buffers.
+fn categorized_params_menu(
+    ui: &mut Ui,
+    params: CategorizedParamMap,
+    path: &str,
+    value_buffers: &mut HashMap<String, HashMap<String, String>>,
+    new_param_name: &str,
+    are_tools_active: &mut bool,
+) -> CategorizedParamMap {
+    let (mut level_params, categories) = params.into_parts();
+    if !level_params.is_empty() {
+        let level_buffers = value_buffers.entry(path.to_string()).or_default();
+        let taken_buffers = take_named_buffers(&level_params, level_buffers);
+        let mut res = existing_params_menu(
+            ui,
+            mem::take(&mut level_params),
+            are_tools_active,
+            no_more_cols,
+            taken_buffers,
+        );
+        if matches!(res.action, ExistingParamMenuAction::Rename(_))
+            && categories.contains_key(new_param_name)
+        {
+            tracing::warn!("Cannot rename to {new_param_name}, it is a category.");
+            res.action = ExistingParamMenuAction::None;
+        }
+        res.apply_to_named_buffers(&mut level_params, level_buffers, new_param_name);
+    }
+    let mut new_categories = BTreeMap::new();
+    for (name, category) in categories {
+        let sub_path = if path.is_empty() {
+            name.clone()
+        } else {
+            format!("{path}{CATEGORY_SEPARATOR}{name}")
+        };
+        let mut category = Some(category);
+        egui::CollapsingHeader::new(&name)
+            .id_salt(("wand_param_category", &sub_path))
+            .default_open(true)
+            .show(ui, |ui| {
+                if let Some(c) = category.take() {
+                    category = Some(categorized_params_menu(
+                        ui,
+                        c,
+                        &sub_path,
+                        value_buffers,
+                        new_param_name,
+                        are_tools_active,
+                    ));
+                }
+            });
+        if let Some(category) = category {
+            new_categories.insert(name, category);
+        }
+    }
+    let mut result = CategorizedParamMap::from_parts(level_params, new_categories);
+    result.remove_empty_categories();
+    result
+}
 
 pub fn predict_button(
     ui: &mut Ui,
@@ -107,7 +172,7 @@ pub fn wand_many_menu<'a>(
                 let len_msgs = data.messages.len();
                 let mut idx_to_remove = None;
                 egui::CollapsingHeader::new("Parameters").show(ui, |ui| {
-                    let category = buffers.param_category.trim().to_string();
+                    let category = normalize_category_path(&buffers.param_category);
                     let is_loading_params = data.is_loading_params;
                     let to_submit = &mut to_submit;
                     let server_ui = |ui: &mut Ui| {
@@ -150,8 +215,11 @@ pub fn wand_many_menu<'a>(
                     );
                     if add_param {
                         tracing::info!("Adding parameter {new_param_name} to '{category}'");
-                        data.param_map
-                            .insert(&category, new_param_name, new_param_val);
+                        trace_ok_err(data.param_map.insert(
+                            &category,
+                            new_param_name,
+                            new_param_val,
+                        ));
                     } else {
                         data.new_param_name_buffer = new_param_name;
                         data.new_param_val_buffer = new_param_val;
@@ -163,41 +231,19 @@ pub fn wand_many_menu<'a>(
                     ) {
                         tracing::info!("new parameters of '{category}' {pmap:?}");
                         buffers.param_value_buffers.remove(&category);
-                        data.param_map.set_group(&category, pmap);
+                        trace_ok_err(data.param_map.set_params(&category, pmap));
                     }
-                    for (category, mut params) in mem::take(&mut data.param_map) {
-                        let category_buffers = buffers
-                            .param_value_buffers
-                            .entry(category.clone())
-                            .or_default();
-                        let title = if category == UNCATEGORIZED {
-                            "Uncategorized"
-                        } else {
-                            &category
-                        };
-                        egui::CollapsingHeader::new(title)
-                            .id_salt(("wand_param_category", &category))
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                let value_buffers = take_named_buffers(&params, category_buffers);
-                                let res = existing_params_menu(
-                                    ui,
-                                    mem::take(&mut params),
-                                    switches.are_tools_active,
-                                    no_more_cols,
-                                    value_buffers,
-                                );
-                                res.apply_to_named_buffers(
-                                    &mut params,
-                                    category_buffers,
-                                    &data.new_param_name_buffer,
-                                );
-                            });
-                        data.param_map.set_group(&category, params);
-                    }
+                    data.param_map = categorized_params_menu(
+                        ui,
+                        mem::take(&mut data.param_map),
+                        "",
+                        &mut buffers.param_value_buffers,
+                        &data.new_param_name_buffer,
+                        switches.are_tools_active,
+                    );
                     buffers
                         .param_value_buffers
-                        .retain(|category, _| data.param_map.get(category).is_some());
+                        .retain(|path, _| data.param_map.get(path).is_some());
                 });
                 ui.separator();
                 egui::CollapsingHeader::new("Comments").show(ui, |ui| {

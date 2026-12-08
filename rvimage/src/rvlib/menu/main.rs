@@ -172,9 +172,9 @@ pub struct WandManyMenuBuffers {
     pub comment: String,
     pub exclfolder: String,
     pub timeout: String,
-    // category -> parameter name -> text of the value input field
+    // category path -> parameter name -> text of the value input field
     pub param_value_buffers: HashMap<String, HashMap<String, String>>,
-    // category of added or parsed parameters
+    // category path of added or parsed parameters
     pub param_category: String,
 }
 #[derive(Default)]

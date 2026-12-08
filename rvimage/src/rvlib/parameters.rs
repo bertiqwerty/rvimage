@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, btree_map},
     fmt::{Debug, Display},
+    mem,
     ops::Index,
     str::FromStr,
 };
@@ -159,73 +160,137 @@ impl From<String> for ParamVal {
 // just for deserialization
 pub type ParamMapUntagged = HashMap<String, ParamValUntagged>;
 
-/// Key of the parameters without category in [`CategorizedParamMap`].
-pub const UNCATEGORIZED: &str = "";
+/// Separates nested categories in a category path, e.g., `cat/sub`.
+pub const CATEGORY_SEPARATOR: char = '/';
 
-/// Parameters grouped by category. Names are unique within a category but may repeat across
-/// categories. Serialized as is, e.g., `{"": {"a": {"Int": 1}}, "cat": {"a": {"Bool": true}}}`.
-#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
-#[serde(from = "CategorizedOrLegacy")]
+fn category_path_segments(path: &str) -> impl Iterator<Item = &str> {
+    path.split(CATEGORY_SEPARATOR)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+/// E.g., ` cat/ sub/` becomes `cat/sub`.
+pub fn normalize_category_path(path: &str) -> String {
+    category_path_segments(path)
+        .collect::<Vec<_>>()
+        .join(&CATEGORY_SEPARATOR.to_string())
+}
+
+/// Entry of a [`CategorizedParamMap`]. A category always serializes to an object of objects,
+/// so it cannot be confused with a parameter like `{"Int": 1}`.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(untagged)]
+pub enum ParamNode {
+    Param(ParamVal),
+    Category(CategorizedParamMap),
+}
+
+/// Parameters in arbitrarily nested categories. Parameters without category are on the top
+/// level. Names are unique within a category, including the names of its sub-categories.
+/// Serialized as is, e.g., `{"a": {"Int": 1}, "cat": {"a": {"Bool": true}, "sub": {...}}}`.
+/// A flat parameter map of older project files is valid and ends up without categories.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
 pub struct CategorizedParamMap {
     #[serde(flatten)]
-    data: BTreeMap<String, ParamMap>,
+    data: BTreeMap<String, ParamNode>,
 }
 impl CategorizedParamMap {
-    pub fn iter(&self) -> btree_map::Iter<'_, String, ParamMap> {
-        self.data.iter()
+    /// The category at a path like `cat/sub`, the map itself for an empty path.
+    pub fn get(&self, path: &str) -> Option<&Self> {
+        category_path_segments(path).try_fold(self, |cat, segment| match cat.data.get(segment) {
+            Some(ParamNode::Category(sub)) => Some(sub),
+            _ => None,
+        })
     }
-    pub fn get(&self, category: &str) -> Option<&ParamMap> {
-        self.data.get(category.trim())
+    /// Like [`Self::get`] but missing categories are created.
+    fn get_or_create(&mut self, path: &str) -> RvResult<&mut Self> {
+        let mut cat = self;
+        for segment in category_path_segments(path) {
+            let node = cat
+                .data
+                .entry(segment.to_string())
+                .or_insert_with(|| ParamNode::Category(Self::default()));
+            cat = match node {
+                ParamNode::Category(sub) => sub,
+                ParamNode::Param(_) => Err(rverr!(
+                    "cannot use '{segment}' of '{path}' as category, it is a parameter"
+                ))?,
+            };
+        }
+        Ok(cat)
     }
-    /// Replaces the parameters of a category, empty categories are removed.
-    pub fn set_group(&mut self, category: &str, params: ParamMap) {
-        if params.is_empty() {
-            self.data.remove(category.trim());
-        } else {
-            self.data.insert(category.trim().to_string(), params);
+    pub fn param(&self, name: &str) -> Option<&ParamVal> {
+        match self.data.get(name) {
+            Some(ParamNode::Param(val)) => Some(val),
+            _ => None,
         }
     }
-    pub fn insert(&mut self, category: &str, name: String, val: ParamVal) {
-        self.data
-            .entry(category.trim().to_string())
-            .or_default()
-            .insert(name, val);
+    /// Names of parameters and sub-categories of this level.
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.data.keys()
     }
-    /// Adds the categories and parameters of `other`. For parameters in both, the value of
-    /// `other` wins.
-    pub fn merge(mut self, other: Self) -> Self {
-        for (category, params) in other {
-            for (name, val) in params {
-                self.insert(&category, name, val);
+    pub fn insert(&mut self, path: &str, name: String, val: ParamVal) -> RvResult<()> {
+        self.get_or_create(path)?
+            .data
+            .insert(name, ParamNode::Param(val));
+        Ok(())
+    }
+    /// Replaces the parameters of a category but keeps its sub-categories.
+    pub fn set_params(&mut self, path: &str, params: ParamMap) -> RvResult<()> {
+        let cat = self.get_or_create(path)?;
+        let (_, categories) = mem::take(cat).into_parts();
+        *cat = Self::from_parts(params, categories);
+        self.remove_empty_categories();
+        Ok(())
+    }
+    /// Splits the parameters of this level from its sub-categories.
+    pub fn into_parts(self) -> (ParamMap, BTreeMap<String, Self>) {
+        let mut params = ParamMap::new();
+        let mut categories = BTreeMap::new();
+        for (name, node) in self.data {
+            match node {
+                ParamNode::Param(val) => params.insert(name, val),
+                ParamNode::Category(cat) => {
+                    categories.insert(name, cat);
+                }
             }
+        }
+        (params, categories)
+    }
+    /// Inverse of [`Self::into_parts`]. For names in both, the sub-category wins.
+    pub fn from_parts(params: ParamMap, categories: BTreeMap<String, Self>) -> Self {
+        let mut data = params
+            .into_iter()
+            .map(|(name, val)| (name, ParamNode::Param(val)))
+            .collect::<BTreeMap<_, _>>();
+        data.extend(
+            categories
+                .into_iter()
+                .map(|(name, cat)| (name, ParamNode::Category(cat))),
+        );
+        Self { data }
+    }
+    pub fn remove_empty_categories(&mut self) {
+        self.data.retain(|_, node| match node {
+            ParamNode::Param(_) => true,
+            ParamNode::Category(cat) => {
+                cat.remove_empty_categories();
+                !cat.data.is_empty()
+            }
+        });
+    }
+    /// Adds the categories and parameters of `other`. For entries in both, `other` wins
+    /// unless both are categories, which are merged.
+    pub fn merge(mut self, other: Self) -> Self {
+        for (name, other_node) in other.data {
+            let merged = match (self.data.remove(&name), other_node) {
+                (Some(ParamNode::Category(cat)), ParamNode::Category(other_cat)) => {
+                    ParamNode::Category(cat.merge(other_cat))
+                }
+                (_, other_node) => other_node,
+            };
+            self.data.insert(name, merged);
         }
         self
-    }
-}
-impl IntoIterator for CategorizedParamMap {
-    type Item = (String, ParamMap);
-    type IntoIter = btree_map::IntoIter<String, ParamMap>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.data.into_iter()
-    }
-}
-// older project files contain a flat parameter map that is loaded as uncategorized
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum CategorizedOrLegacy {
-    Categorized(BTreeMap<String, ParamMap>),
-    Legacy(ParamMap),
-}
-impl From<CategorizedOrLegacy> for CategorizedParamMap {
-    fn from(value: CategorizedOrLegacy) -> Self {
-        match value {
-            CategorizedOrLegacy::Categorized(data) => Self { data },
-            CategorizedOrLegacy::Legacy(params) => {
-                let mut categorized = Self::default();
-                categorized.set_group(UNCATEGORIZED, params);
-                categorized
-            }
-        }
     }
 }
 
@@ -477,46 +542,93 @@ fn test_from_strtype() {
 #[test]
 fn test_categorized_param_map_serde() {
     let mut cpm = CategorizedParamMap::default();
-    cpm.insert("cat", "a".to_string(), ParamVal::from(true));
-    cpm.insert(" ", "a".to_string(), ParamVal::from(1));
+    cpm.insert("cat/ sub/", "a".to_string(), ParamVal::from(true))
+        .unwrap();
+    cpm.insert("cat", "Int".to_string(), ParamVal::from(2))
+        .unwrap();
+    cpm.insert(" ", "a".to_string(), ParamVal::from(1)).unwrap();
     let s = serde_json::to_string(&cpm).unwrap();
-    assert_eq!(s, r#"{"":{"a":{"Int":1}},"cat":{"a":{"Bool":true}}}"#);
+    assert_eq!(
+        s,
+        r#"{"a":{"Int":1},"cat":{"Int":{"Int":2},"sub":{"a":{"Bool":true}}}}"#
+    );
     let deserialized: CategorizedParamMap = serde_json::from_str(&s).unwrap();
     assert_eq!(deserialized, cpm);
-
-    cpm.set_group("cat", ParamMap::new());
     assert_eq!(
-        cpm.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
-        vec![""]
+        cpm.get("cat/sub").and_then(|c| c.param("a")),
+        Some(&ParamVal::from(true))
+    );
+    // a parameter cannot be used as category
+    assert!(
+        cpm.insert("a/x", "b".to_string(), ParamVal::from(1))
+            .is_err()
     );
 
+    // sub-categories are kept, empty categories removed
+    cpm.set_params("cat", ParamMap::new()).unwrap();
+    assert!(cpm.get("cat/sub").is_some());
+    cpm.set_params("cat/sub", ParamMap::new()).unwrap();
+    assert!(cpm.get("cat").is_none());
+
+    // flat parameter maps of older project files
     let legacy = r#"{"a": {"Int": 3}, "b": {"Float": null}}"#;
     let deserialized: CategorizedParamMap = serde_json::from_str(legacy).unwrap();
     let mut reference = CategorizedParamMap::default();
-    reference.insert(UNCATEGORIZED, "a".to_string(), ParamVal::from(3));
-    reference.insert(UNCATEGORIZED, "b".to_string(), ParamVal::Float(None));
+    reference
+        .insert("", "a".to_string(), ParamVal::from(3))
+        .unwrap();
+    reference
+        .insert("", "b".to_string(), ParamVal::Float(None))
+        .unwrap();
     assert_eq!(deserialized, reference);
-
-    let mixed = r#"{"a": {"Int": 3}, "cat": {"b": {"Int": 1}}}"#;
-    assert!(serde_json::from_str::<CategorizedParamMap>(mixed).is_err());
 }
 
 #[test]
 fn test_categorized_merge() {
     let mut current = CategorizedParamMap::default();
-    current.insert(UNCATEGORIZED, "a".to_string(), ParamVal::from(1));
-    current.insert("cat", "b".to_string(), ParamVal::from(2));
-    current.insert("local", "c".to_string(), ParamVal::from(3));
+    current
+        .insert("", "a".to_string(), ParamVal::from(1))
+        .unwrap();
+    current
+        .insert("cat", "b".to_string(), ParamVal::from(2))
+        .unwrap();
+    current
+        .insert("cat/sub", "c".to_string(), ParamVal::from(3))
+        .unwrap();
+    current
+        .insert("", "e".to_string(), ParamVal::from(5))
+        .unwrap();
     let mut server = CategorizedParamMap::default();
-    server.insert(UNCATEGORIZED, "a".to_string(), ParamVal::Int(None));
+    server
+        .insert("", "a".to_string(), ParamVal::Int(None))
+        .unwrap();
     // type differs, server still wins
-    server.insert("cat", "b".to_string(), ParamVal::Bool(true));
-    server.insert("new", "d".to_string(), ParamVal::from(4));
+    server
+        .insert("cat", "b".to_string(), ParamVal::Bool(true))
+        .unwrap();
+    server
+        .insert("cat/sub", "d".to_string(), ParamVal::from(4))
+        .unwrap();
+    // category on the server replaces the parameter
+    server
+        .insert("e", "f".to_string(), ParamVal::from(6))
+        .unwrap();
     let merged = current.merge(server);
     let mut reference = CategorizedParamMap::default();
-    reference.insert(UNCATEGORIZED, "a".to_string(), ParamVal::Int(None));
-    reference.insert("cat", "b".to_string(), ParamVal::Bool(true));
-    reference.insert("local", "c".to_string(), ParamVal::from(3));
-    reference.insert("new", "d".to_string(), ParamVal::from(4));
+    reference
+        .insert("", "a".to_string(), ParamVal::Int(None))
+        .unwrap();
+    reference
+        .insert("cat", "b".to_string(), ParamVal::Bool(true))
+        .unwrap();
+    reference
+        .insert("cat/sub", "c".to_string(), ParamVal::from(3))
+        .unwrap();
+    reference
+        .insert("cat/sub", "d".to_string(), ParamVal::from(4))
+        .unwrap();
+    reference
+        .insert("e", "f".to_string(), ParamVal::from(6))
+        .unwrap();
     assert_eq!(merged, reference);
 }
