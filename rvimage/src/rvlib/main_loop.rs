@@ -156,6 +156,13 @@ impl MainEventLoop {
     pub fn wait_for_save(&mut self) {
         self.ctrl.wait_for_save();
     }
+    pub fn show_logs(&self) -> bool {
+        self.ctrl.cfg.usr.show_logs()
+    }
+    pub fn set_show_logs(&mut self, show_logs: bool) {
+        self.ctrl.cfg.usr.hide_logs = !show_logs;
+        trace_ok_err(self.ctrl.cfg.write());
+    }
     pub fn one_iteration(
         &mut self,
         e: &Events,

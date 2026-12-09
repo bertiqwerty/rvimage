@@ -230,34 +230,56 @@ fn add_thumb_ims<'a>(
     clicked_file_label
 }
 
-/// Resizable panel below the image with the last log lines.
-fn show_log_panel(ui: &mut egui::Ui) {
+fn button_height(ui: &egui::Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y
+}
+
+fn log_line_color(
+    level: tracing::Level,
+    idx: usize,
+    n_lines: usize,
+    visuals: &egui::Visuals,
+) -> Color32 {
+    let is_weak = !n_lines.saturating_sub(1 + idx).is_multiple_of(2);
+    match level {
+        tracing::Level::ERROR => visuals.error_fg_color,
+        tracing::Level::WARN => visuals.warn_fg_color,
+        _ if is_weak => visuals.weak_text_color(),
+        _ => visuals.text_color(),
+    }
+}
+
+/// Resizable panel below the image with the last log lines. Returns true if hiding was requested.
+fn show_log_panel(ui: &mut egui::Ui) -> bool {
     const VISIBLE_LINES: f32 = 3.0;
     let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    let btn_height = button_height(ui);
     let spacing = ui.spacing().item_spacing.y;
     let margin = 2.0 * ui.spacing().window_margin.topf();
+    let mut hide_clicked = false;
     egui::Panel::bottom("log_panel")
         .resizable(true)
-        .default_size(VISIBLE_LINES * (row_height + spacing) + margin)
-        .min_size(row_height + margin)
+        .default_size(btn_height + spacing + VISIBLE_LINES * (row_height + spacing) + margin)
+        .min_size(btn_height + spacing + row_height + margin)
         .show(ui, |ui| {
+            if ui.button("Hide Logs").clicked() {
+                hide_clicked = true;
+            }
             // copy to not hold the lock while drawing
             let lines = tracing_setup::with_gui_log(|lines| lines.clone());
+            let n_lines = lines.len();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
-                    for (level, line) in lines {
-                        let text = egui::RichText::new(line).monospace();
-                        let text = match level {
-                            tracing::Level::ERROR => text.color(ui.visuals().error_fg_color),
-                            tracing::Level::WARN => text.color(ui.visuals().warn_fg_color),
-                            _ => text,
-                        };
+                    for (idx, line) in lines.into_iter().enumerate() {
+                        let color = log_line_color(line.level, idx, n_lines, ui.visuals());
+                        let text = egui::RichText::new(line.text).monospace().color(color);
                         ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Wrap));
                     }
                 });
         });
+    hide_clicked
 }
 
 const N_LAST_ITERATIONS: usize = 3;
@@ -826,167 +848,190 @@ impl eframe::App for RvImageApp {
             };
             ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
             let mut zoom_box_update = false;
-            show_log_panel(ui);
+            let show_logs = self.event_loop.show_logs();
+            if show_logs && show_log_panel(ui) {
+                self.event_loop.set_show_logs(false);
+            }
             egui::CentralPanel::default().show(ui, |ui| {
-                egui::ScrollArea::both().show(ui, |ui| {
-                    if self.check_view_resolution(ui) {
-                        zoom_box_update = true;
-                    }
-                    if let UpdateZoomBox::Yes(zb) = update_view.zoom_box
-                        && self.zoom_box != zb
-                    {
-                        time_scope!("update_texture_zb");
-                        self.zoom_box = zb;
-                        self.update_texture(ui.ctx());
-                        zoom_box_update = true;
-                    }
-                    if let UpdateImage::Yes(im) = update_view.image {
-                        time_scope!("update_texture_image");
-                        self.im_orig = im.im;
-                        self.meta_orig = im.meta;
-                        self.update_texture(ui.ctx());
-                    }
-                    if let UpdateThumbImages::Yes(thumb_ims) = update_view.thumb_ims {
-                        self.thumb_ims = thumb_ims;
-                        self.update_thumb_textures(ui.ctx());
-                    }
-                    let it_per_s = 1.0
-                        / (self.t_last_iterations.iter().sum::<f64>() / N_LAST_ITERATIONS as f64);
-                    let it_str = if it_per_s > 200.0 {
-                        "200+".to_string()
-                    } else {
-                        format!("{}", it_per_s.round())
-                    };
-                    self.events = Events::default().events(rvlib::map_key_events(ui));
-                    if let Some(info) = update_view.image_info {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(info.filename).monospace())
-                                .truncate(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "{} | {} | {} | {} it/s",
-                                    info.pixel_value, info.shape_info, info.zoom_box_coords, it_str
-                                ))
-                                .monospace(),
-                            )
-                            .truncate(),
-                        );
-
-                        let show_horizontally = show_main_image;
-                        if show_thumbs {
-                            let (appendee_im, appendee_meta) = if show_main_image {
-                                (None, None)
-                            } else {
-                                (
-                                    self.thumb_texture_im.as_ref(),
-                                    self.thumb_ims.im.as_ref().map(|im| &im.meta),
-                                )
-                            };
-                            let prev_iter = self
-                                .thumb_textures_prev
-                                .iter()
-                                .chain(iter::once(appendee_im).flatten());
-                            let prev_iter_meta = self
-                                .thumb_ims
-                                .prev_ims
-                                .iter()
-                                .map(|im| &im.meta)
-                                .chain(iter::once(appendee_meta).flatten());
-                            let clicked_file_label =
-                                add_thumb_ims(ui, prev_iter, prev_iter_meta, show_horizontally);
-                            if let Some(cfl) = clicked_file_label {
-                                self.request_file_label_to_load = Some(cfl.to_string());
-                            }
+                let scroll_max_height = if show_logs {
+                    ui.available_height()
+                } else {
+                    (ui.available_height() - button_height(ui) - ui.spacing().item_spacing.y)
+                        .max(0.0)
+                };
+                egui::ScrollArea::both()
+                    .max_height(scroll_max_height)
+                    .show(ui, |ui| {
+                        if self.check_view_resolution(ui) {
+                            zoom_box_update = true;
                         }
-                        let fraction_h = if !self.thumb_textures_prev.is_empty()
-                            && !self.thumb_textures_next.is_empty()
+                        if let UpdateZoomBox::Yes(zb) = update_view.zoom_box
+                            && self.zoom_box != zb
                         {
-                            0.75
-                        } else if !self.thumb_textures_prev.is_empty()
-                            || !self.thumb_textures_next.is_empty()
-                        {
-                            0.875
+                            time_scope!("update_texture_zb");
+                            self.zoom_box = zb;
+                            self.update_texture(ui.ctx());
+                            zoom_box_update = true;
+                        }
+                        if let UpdateImage::Yes(im) = update_view.image {
+                            time_scope!("update_texture_image");
+                            self.im_orig = im.im;
+                            self.meta_orig = im.meta;
+                            self.update_texture(ui.ctx());
+                        }
+                        if let UpdateThumbImages::Yes(thumb_ims) = update_view.thumb_ims {
+                            self.thumb_ims = thumb_ims;
+                            self.update_thumb_textures(ui.ctx());
+                        }
+                        let it_per_s = 1.0
+                            / (self.t_last_iterations.iter().sum::<f64>()
+                                / N_LAST_ITERATIONS as f64);
+                        let it_str = if it_per_s > 200.0 {
+                            "200+".to_string()
                         } else {
-                            1.0
+                            format!("{}", it_per_s.round())
                         };
-                        let mut image_surrounding_rect = ui.max_rect();
-                        image_surrounding_rect.max.y = image_surrounding_rect.min.y
-                            + ui.available_height() * (fraction_h * 10.0f32).ceil() / 10.0;
-                        let image_response = if show_main_image {
-                            self.add_image(fraction_h, ui)
-                        } else {
-                            None
-                        };
-                        if show_thumbs {
-                            let clicked_file_label = add_thumb_ims(
-                                ui,
-                                self.thumb_textures_next.iter(),
-                                self.thumb_ims.next_ims.iter().map(|im| &im.meta),
-                                show_horizontally,
+                        self.events = Events::default().events(rvlib::map_key_events(ui));
+                        if let Some(info) = update_view.image_info {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(info.filename).monospace())
+                                    .truncate(),
                             );
-                            if let Some(cfl) = clicked_file_label {
-                                self.request_file_label_to_load = Some(cfl.to_string());
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "{} | {} | {} | {} it/s",
+                                        info.pixel_value,
+                                        info.shape_info,
+                                        info.zoom_box_coords,
+                                        it_str
+                                    ))
+                                    .monospace(),
+                                )
+                                .truncate(),
+                            );
+
+                            let show_horizontally = show_main_image;
+                            if show_thumbs {
+                                let (appendee_im, appendee_meta) = if show_main_image {
+                                    (None, None)
+                                } else {
+                                    (
+                                        self.thumb_texture_im.as_ref(),
+                                        self.thumb_ims.im.as_ref().map(|im| &im.meta),
+                                    )
+                                };
+                                let prev_iter = self
+                                    .thumb_textures_prev
+                                    .iter()
+                                    .chain(iter::once(appendee_im).flatten());
+                                let prev_iter_meta = self
+                                    .thumb_ims
+                                    .prev_ims
+                                    .iter()
+                                    .map(|im| &im.meta)
+                                    .chain(iter::once(appendee_meta).flatten());
+                                let clicked_file_label =
+                                    add_thumb_ims(ui, prev_iter, prev_iter_meta, show_horizontally);
+                                if let Some(cfl) = clicked_file_label {
+                                    self.request_file_label_to_load = Some(cfl.to_string());
+                                }
                             }
-                        }
-                        let mut update_texture = false;
-                        if let Some(ir) = image_response {
-                            // react to resizing the image rect
-                            if self.prev_image_rect_size != Some(ir.rect.size()) || zoom_box_update
+                            let fraction_h = if !self.thumb_textures_prev.is_empty()
+                                && !self.thumb_textures_next.is_empty()
                             {
-                                self.prev_image_rect_size = Some(ir.rect.size());
-
-                                time_scope!("update_perm_annos_resize");
-
-                                self.update_perm_annos(&ir.rect, ui);
-                                update_texture = true;
-
-                                self.image_rect = Some(image_surrounding_rect);
+                                0.75
+                            } else if !self.thumb_textures_prev.is_empty()
+                                || !self.thumb_textures_next.is_empty()
+                            {
+                                0.875
+                            } else {
+                                1.0
+                            };
+                            let mut image_surrounding_rect = ui.max_rect();
+                            image_surrounding_rect.max.y = image_surrounding_rect.min.y
+                                + ui.available_height() * (fraction_h * 10.0f32).ceil() / 10.0;
+                            let image_response = if show_main_image {
+                                self.add_image(fraction_h, ui)
+                            } else {
+                                None
+                            };
+                            if show_thumbs {
+                                let clicked_file_label = add_thumb_ims(
+                                    ui,
+                                    self.thumb_textures_next.iter(),
+                                    self.thumb_ims.next_ims.iter().map(|im| &im.meta),
+                                    show_horizontally,
+                                );
+                                if let Some(cfl) = clicked_file_label {
+                                    self.request_file_label_to_load = Some(cfl.to_string());
+                                }
                             }
-                            let (mouse_events, mouse_pos, mouse_pos_on_view) =
-                                self.collect_mouse_events(ui, &ir);
-                            self.events = mem::take(&mut self.events)
-                                .events(mouse_events)
-                                .mousepos_orig(mouse_pos)
-                                .mousepos_view(mouse_pos_on_view);
-                            if let UpdatePermAnnos::Yes(perm_annos) = update_view.perm_annos {
-                                time_scope!("update_perm_annos_new");
-                                self.perm_annos = perm_annos;
-                                self.update_perm_annos(&ir.rect, ui);
-                                update_texture = true;
-                            }
-                            match update_view.tmp_annos {
-                                UpdateTmpAnno::Yes(anno) => {
-                                    time_scope!("update_tmp_annos");
-                                    self.egui_tmp_shapes = [None, None];
-                                    match &anno {
-                                        Annotation::Brush(brush) => {
-                                            self.update_brush_anno_tmp(brush);
-                                            update_texture = true;
+                            let mut update_texture = false;
+                            if let Some(ir) = image_response {
+                                // react to resizing the image rect
+                                if self.prev_image_rect_size != Some(ir.rect.size())
+                                    || zoom_box_update
+                                {
+                                    self.prev_image_rect_size = Some(ir.rect.size());
+
+                                    time_scope!("update_perm_annos_resize");
+
+                                    self.update_perm_annos(&ir.rect, ui);
+                                    update_texture = true;
+
+                                    self.image_rect = Some(image_surrounding_rect);
+                                }
+                                let (mouse_events, mouse_pos, mouse_pos_on_view) =
+                                    self.collect_mouse_events(ui, &ir);
+                                self.events = mem::take(&mut self.events)
+                                    .events(mouse_events)
+                                    .mousepos_orig(mouse_pos)
+                                    .mousepos_view(mouse_pos_on_view);
+                                if let UpdatePermAnnos::Yes(perm_annos) = update_view.perm_annos {
+                                    time_scope!("update_perm_annos_new");
+                                    self.perm_annos = perm_annos;
+                                    self.update_perm_annos(&ir.rect, ui);
+                                    update_texture = true;
+                                }
+                                match update_view.tmp_annos {
+                                    UpdateTmpAnno::Yes(anno) => {
+                                        time_scope!("update_tmp_annos");
+                                        self.egui_tmp_shapes = [None, None];
+                                        match &anno {
+                                            Annotation::Brush(brush) => {
+                                                self.update_brush_anno_tmp(brush);
+                                                update_texture = true;
+                                            }
+                                            Annotation::Bbox(bbox) => {
+                                                let (egui_shape, _) =
+                                                    self.update_bbox_anno(bbox, &ir.rect);
+                                                self.egui_tmp_shapes[1] = Some(egui_shape);
+                                            }
                                         }
-                                        Annotation::Bbox(bbox) => {
-                                            let (egui_shape, _) =
-                                                self.update_bbox_anno(bbox, &ir.rect);
-                                            self.egui_tmp_shapes[1] = Some(egui_shape);
-                                        }
+                                        self.tmp_anno = Some(anno);
                                     }
-                                    self.tmp_anno = Some(anno);
+                                    UpdateTmpAnno::No => {
+                                        self.egui_tmp_shapes = [None, None];
+                                    }
                                 }
-                                UpdateTmpAnno::No => {
-                                    self.egui_tmp_shapes = [None, None];
+                                {
+                                    time_scope!("draw_annos");
+                                    self.draw_annos(ui, update_texture);
                                 }
-                            }
-                            {
-                                time_scope!("draw_annos");
-                                self.draw_annos(ui, update_texture);
-                            }
-                            if let Some(thickness) = update_view.brush_cursor_thickness {
-                                self.draw_brush_cursor(ui, &ir, mouse_pos, thickness);
-                            }
-                        };
-                    }
-                });
+                                if let Some(thickness) = update_view.brush_cursor_thickness {
+                                    self.draw_brush_cursor(ui, &ir, mouse_pos, thickness);
+                                }
+                            };
+                        }
+                    });
+                if !show_logs {
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                        if ui.button("Show Logs").clicked() {
+                            self.event_loop.set_show_logs(true);
+                        }
+                    });
+                }
             });
         }
 
@@ -1286,4 +1331,161 @@ fn test_canvas_to_view() {
     assert_eq!(im_view.get_pixel(2, 0), &white);
     assert_eq!(im_view.get_pixel(2, 9), &white);
     assert_eq!(im_view.get_pixel(3, 5), &Rgb([0, 0, 0]));
+}
+
+#[cfg(test)]
+fn find_text_rect(shapes: &[Shape], target: &str) -> Option<Rect> {
+    for shape in shapes {
+        match shape {
+            Shape::Text(text) if text.galley.text() == target => {
+                return Some(text.visual_bounding_rect());
+            }
+            Shape::Vec(inner) => {
+                if let Some(rect) = find_text_rect(inner, target) {
+                    return Some(rect);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[test]
+fn test_log_panel_toggle() {
+    use eframe::App;
+
+    let cfg = Cfg::with_unique_folders();
+    let home_folder = PathBuf::from(cfg.home_folder());
+    defer_folder_removal!(&home_folder);
+    let mut ctrl = Control::default();
+    ctrl.cfg = cfg;
+    let mut app = RvImageApp {
+        event_loop: MainEventLoop::from_control(ctrl),
+        texture: None,
+        thumb_textures_prev: Vec::new(),
+        thumb_texture_im: None,
+        thumb_textures_next: Vec::new(),
+        perm_annos: Vec::new(),
+        tmp_anno: None,
+        zoom_box: None,
+        im_orig: Default::default(),
+        meta_orig: Default::default(),
+        im_view: Default::default(),
+        im_view_clean: Default::default(),
+        view_max_shape: None,
+        thumb_ims: Default::default(),
+        events: Events::default(),
+        last_sensed_btncodes: Default::default(),
+        t_last_iterations: [0.0; N_LAST_ITERATIONS],
+        egui_perm_bbox_shapes: Vec::new(),
+        egui_perm_brush_shapes: Vec::new(),
+        egui_tmp_shapes: [None, None],
+        image_rect: None,
+        prev_image_rect_size: None,
+        request_file_label_to_load: None,
+    };
+
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let ctx = Context::default();
+    ctx.options_mut(|options| {
+        options.max_passes = std::num::NonZeroUsize::new(1).unwrap();
+    });
+    let mut frame = eframe::Frame::_new_kittest();
+
+    let mut run_frame = |events: Vec<egui::Event>, app: &mut RvImageApp| -> Vec<Shape> {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                events,
+                ..Default::default()
+            },
+            |ui| app.ui(ui, &mut frame),
+        );
+        output.textures_delta.clear();
+        output.shapes.into_iter().map(|cs| cs.shape).collect()
+    };
+
+    let click_at =
+        |pos: Pos2,
+         app: &mut RvImageApp,
+         run_frame: &mut dyn FnMut(Vec<egui::Event>, &mut RvImageApp) -> Vec<Shape>| {
+            run_frame(
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                app,
+            );
+            run_frame(
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                app,
+            )
+        };
+
+    // Visible by default at startup with "Hide Logs" button and no "Logs" label or "Show Logs" button.
+    let shapes = run_frame(vec![], &mut app);
+    assert!(app.event_loop.show_logs());
+    assert!(find_text_rect(&shapes, "Logs").is_none());
+    assert!(find_text_rect(&shapes, "Show Logs").is_none());
+    let hide_rect = find_text_rect(&shapes, "Hide Logs").expect("Hide Logs button should exist");
+
+    // Clicking "Hide Logs" hides the bottom panel, persists to user config, and shows "Show Logs" at the bottom.
+    click_at(hide_rect.center(), &mut app, &mut run_frame);
+    let shapes = run_frame(vec![], &mut app);
+    assert!(!app.event_loop.show_logs());
+    assert!(find_text_rect(&shapes, "Hide Logs").is_none());
+    let show_rect = find_text_rect(&shapes, "Show Logs").expect("Show Logs button should exist");
+    assert!(show_rect.center().y > hide_rect.center().y);
+    assert!(Cfg::read(&home_folder).unwrap().usr.hide_logs);
+
+    // Clicking "Show Logs" restores the bottom panel and persists to user config.
+    click_at(show_rect.center(), &mut app, &mut run_frame);
+    let shapes = run_frame(vec![], &mut app);
+    assert!(app.event_loop.show_logs());
+    assert!(find_text_rect(&shapes, "Show Logs").is_none());
+    assert!(find_text_rect(&shapes, "Hide Logs").is_some());
+    assert!(!Cfg::read(&home_folder).unwrap().usr.hide_logs);
+}
+
+#[test]
+fn test_log_line_color() {
+    for visuals in [Visuals::light(), Visuals::dark()] {
+        for n_lines in 1..=4 {
+            assert_eq!(
+                log_line_color(tracing::Level::INFO, n_lines - 1, n_lines, &visuals),
+                visuals.text_color()
+            );
+            if n_lines >= 2 {
+                assert_eq!(
+                    log_line_color(tracing::Level::INFO, n_lines - 2, n_lines, &visuals),
+                    visuals.weak_text_color()
+                );
+            }
+            if n_lines >= 3 {
+                assert_eq!(
+                    log_line_color(tracing::Level::INFO, n_lines - 3, n_lines, &visuals),
+                    visuals.text_color()
+                );
+            }
+        }
+        assert_eq!(
+            log_line_color(tracing::Level::WARN, 0, 2, &visuals),
+            visuals.warn_fg_color
+        );
+        assert_eq!(
+            log_line_color(tracing::Level::ERROR, 0, 2, &visuals),
+            visuals.error_fg_color
+        );
+    }
 }

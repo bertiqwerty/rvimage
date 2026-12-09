@@ -71,6 +71,7 @@ impl CfgLegacy {
             thumb_w_max: get_default_thumb_w_max(),
             thumb_h_max: get_default_thumb_h_max(),
             hide_thumbs: true,
+            hide_logs: false,
             thumb_attrs_view: false,
             azure_blob: None,
             wand_many_headers: None,
@@ -543,6 +544,8 @@ pub struct CfgUsr {
     #[serde(default)]
     pub hide_thumbs: bool,
     #[serde(default)]
+    pub hide_logs: bool,
+    #[serde(default)]
     pub thumb_attrs_view: bool,
     #[serde(default)]
     pub azure_blob: Option<AzureBlobCfgUsr>,
@@ -560,6 +563,9 @@ impl CfgUsr {
     }
     pub fn show_main_image(&self) -> bool {
         !self.thumb_attrs_view
+    }
+    pub fn show_logs(&self) -> bool {
+        !self.hide_logs
     }
 }
 

@@ -21,10 +21,16 @@ thread_local! {
 }
 
 const MAX_GUI_LOG_LINES: usize = 500;
-static GUI_LOG: LazyLock<Mutex<VecDeque<(Level, String)>>> = LazyLock::new(Mutex::default);
+static GUI_LOG: LazyLock<Mutex<VecDeque<GuiLogLine>>> = LazyLock::new(Mutex::default);
 
-/// Gives access to the last log lines and their levels to show them in the GUI.
-pub fn with_gui_log<R>(f: impl FnOnce(&VecDeque<(Level, String)>) -> R) -> R {
+#[derive(Clone, Debug)]
+pub struct GuiLogLine {
+    pub level: Level,
+    pub text: String,
+}
+
+/// Gives access to the last log lines to show them in the GUI.
+pub fn with_gui_log<R>(f: impl FnOnce(&VecDeque<GuiLogLine>) -> R) -> R {
     match GUI_LOG.lock() {
         Ok(lines) => f(&lines),
         Err(poisoned) => f(&poisoned.into_inner()),
@@ -46,7 +52,10 @@ impl io::Write for GuiLogWriter {
             if lines.len() == MAX_GUI_LOG_LINES {
                 lines.pop_front();
             }
-            lines.push_back((self.level, line.to_string()));
+            lines.push_back(GuiLogLine {
+                level: self.level,
+                text: line.to_string(),
+            });
         }
         Ok(buf.len())
     }
@@ -130,13 +139,10 @@ fn test_gui_log_levels() {
         tracing::error!("gui log test error");
     });
     with_gui_log(|lines| {
-        let level_of = |msg: &str| {
-            lines
-                .iter()
-                .find(|(_, line)| line.contains(msg))
-                .map(|(level, _)| *level)
-        };
-        assert_eq!(level_of("gui log test warning"), Some(Level::WARN));
-        assert_eq!(level_of("gui log test error"), Some(Level::ERROR));
+        let line_of = |msg: &str| lines.iter().find(|line| line.text.contains(msg));
+        let warning = line_of("gui log test warning").unwrap();
+        let error = line_of("gui log test error").unwrap();
+        assert_eq!(warning.level, Level::WARN);
+        assert_eq!(error.level, Level::ERROR);
     });
 }
