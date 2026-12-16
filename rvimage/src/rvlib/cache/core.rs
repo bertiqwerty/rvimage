@@ -4,7 +4,7 @@ use crate::types::{AsyncResultImage, ResultImage};
 
 use rvimage_domain::RvResult;
 
-pub type ImageUploader = Box<dyn Fn(&Path, &str) -> RvResult<()> + Send + 'static>;
+pub type ImageUploader = Box<dyn FnMut(&Path, &str) -> RvResult<()> + Send + 'static>;
 
 pub trait ReadImageToCache<A> {
     fn read(&self, abs_path: &str) -> ResultImage;

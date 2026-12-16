@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use ssh2::Session;
 
@@ -39,8 +39,13 @@ impl ReadImageToCache<SshCfg> for ReadImageFromSsh {
     }
     fn make_uploader(&self) -> ImageUploader {
         let sess = self.sess.clone();
+        let mut created_dirs = HashSet::new();
         Box::new(
             move |src_file: &Path, target_folder: &str| -> RvResult<()> {
+                if !created_dirs.contains(target_folder) {
+                    ssh::mkdir_p(target_folder, &sess)?;
+                    created_dirs.insert(target_folder.to_string());
+                }
                 upload_via_bytes(src_file, target_folder, |buffer, target_path| {
                     ssh::write_bytes(&buffer, Path::new(target_path), &sess)
                 })

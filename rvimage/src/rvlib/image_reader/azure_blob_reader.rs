@@ -212,7 +212,7 @@ impl ReadImageToCache<AzureConnectionData> for ReadImageFromAzureBlob {
                 upload_via_bytes(src_file, target_folder, |buffer, target_path| {
                     RT.block_on(
                         client
-                            .blob_client(&target_path.replace("./", ""))
+                            .blob_client(target_path.strip_prefix("./").unwrap_or(target_path))
                             .upload(RequestContent::from(buffer), None)
                             .map_err(to_rv),
                     )

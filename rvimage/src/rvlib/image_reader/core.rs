@@ -139,6 +139,7 @@ pub fn upload_via_bytes(
 ) -> RvResult<()> {
     let filename = file_util::to_name_str(src_file)?;
     let buffer = file_util::read_to_bytes(src_file)?;
+    let target_folder = target_folder.trim_end_matches('/');
     let target_path = format!("{target_folder}/{filename}");
     fn_upload(buffer, &target_path)?;
 

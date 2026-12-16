@@ -216,6 +216,34 @@ where
     input_changed
 }
 
+pub fn confirm_modal(
+    ctx: &egui::Context,
+    modal_id: egui::Id,
+    modal_title: impl Into<egui::RichText>,
+    modal_txt: impl Into<egui::WidgetText>,
+    is_open: &mut bool,
+) -> bool {
+    let mut confirmed = false;
+    if *is_open {
+        egui::Modal::new(modal_id).show(ctx, |ui| {
+            ui.heading(modal_title);
+            ui.label(modal_txt);
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Okay").clicked() {
+                    confirmed = true;
+                    *is_open = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    *is_open = false;
+                }
+            });
+        });
+    }
+    confirmed
+}
+
 pub fn button_confirmed<'a>(
     ui: &mut egui::Ui,
     button_txt: impl egui::IntoAtoms<'a>,
@@ -245,7 +273,7 @@ pub fn button_confirmed<'a>(
     let last_pass_modal_shown: Option<u64> =
         ctx.data(|data| data.get_temp(last_pass_modalshown_id));
     let cur_pass = ui.ctx().cumulative_pass_nr();
-    let is_open = if let Some(last_pass_modal_shown) = last_pass_modal_shown
+    let mut is_open = if let Some(last_pass_modal_shown) = last_pass_modal_shown
         && last_pass_modal_shown + 1 < cur_pass
     {
         false
@@ -253,30 +281,15 @@ pub fn button_confirmed<'a>(
         ctx.data(|data| data.get_temp(modal_id).unwrap_or(false))
     };
 
-    let mut confirmed = false;
     if is_open {
-        egui::Modal::new(modal_id).show(ctx, |ui| {
-            ctx.data_mut(|data| data.insert_temp(last_pass_modalshown_id, cur_pass));
-            ui.heading(modal_title);
-            ui.label(modal_txt);
-
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button("Okay").clicked() {
-                    confirmed = true;
-
-                    ctx.data_mut(|data| {
-                        data.insert_temp(modal_id, false);
-                        data.remove_temp::<u64>(last_pass_modalshown_id);
-                    });
-                }
-                if ui.button("Cancel").clicked() {
-                    ctx.data_mut(|data| {
-                        data.insert_temp(modal_id, false);
-                        data.remove_temp::<u64>(last_pass_modalshown_id);
-                    });
-                }
-            });
+        ctx.data_mut(|data| data.insert_temp(last_pass_modalshown_id, cur_pass));
+    }
+    let was_open = is_open;
+    let confirmed = confirm_modal(ctx, modal_id, modal_title, modal_txt, &mut is_open);
+    if was_open && !is_open {
+        ctx.data_mut(|data| {
+            data.insert_temp(modal_id, false);
+            data.remove_temp::<u64>(last_pass_modalshown_id);
         });
     }
     confirmed

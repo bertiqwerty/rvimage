@@ -417,47 +417,49 @@ pub struct Control {
 }
 
 impl Control {
-    pub fn upload_progress(&mut self) -> Option<f32> {
-        let current_val = self.upload_progress.as_ref().map(|up| up.progress);
-        if current_val == Some(1.0) {
-            self.upload_progress = None;
-        }
+    pub fn upload_progress(&mut self) -> RvResult<Option<f32>> {
         if let Some(up) = self.upload_progress.as_mut() {
-            if let Some(r) = self.tp_upload.result(up.job_id) {
-                trace_ok_err(r);
-            }
-            if let Ok(val) = up.progress_rx.try_recv() {
-                up.progress = val;
-                Some(val)
+            let r = self.tp_upload.result(up.job_id);
+            if let Some(Ok(_)) = r {
+                self.upload_progress = None;
+                Ok(None)
+            } else if let Some(Err(e)) = r {
+                self.upload_progress = None;
+                Err(rverr!("upload failed due to '{:#?}'", e))
             } else {
-                Some(up.progress)
+                while let Ok(val) = up.progress_rx.try_recv() {
+                    up.progress = val;
+                }
+                Ok(Some(up.progress))
             }
         } else {
-            None
+            Ok(None)
         }
     }
     pub fn upload_terminate(&mut self) {
         tracing::info!("upload cancelled");
         self.upload_progress = None;
     }
-    pub fn upload(&mut self, src_files: &[PathBuf], abs_target_folder: &str) -> RvResult<()> {
-        if src_files.is_empty() {
+    pub fn upload(&mut self, files_and_targets: &[(PathBuf, String)]) -> RvResult<()> {
+        if files_and_targets.is_empty() {
             Err(rverr!("No files to upload given."))
         } else if self.upload_progress.is_none()
             && let Some(r) = self.reader.as_ref()
         {
-            tracing::info!("trigerring upload to '{abs_target_folder}'...");
+            tracing::info!(
+                "triggering upload of {} file(s)...",
+                files_and_targets.len()
+            );
 
-            let uploader = r.make_uploader();
-            let src_files = src_files.to_vec();
-            let abs_target_folder = abs_target_folder.to_string();
+            let mut uploader = r.make_uploader();
+            let files_and_targets = files_and_targets.to_vec();
             let (progress_tx, progress_rx) = mpsc::channel();
             let upload_func = move || {
-                tracing::info!("starting upload to '{abs_target_folder}'...");
+                let n_files = files_and_targets.len();
+                tracing::info!("starting upload of {n_files} file(s)...");
                 let mut progress;
-                let n_files = src_files.len();
-                for (i, sf) in src_files.iter().enumerate() {
-                    let upload_res = uploader(sf, &abs_target_folder);
+                for (i, (sf, abs_target_folder)) in files_and_targets.iter().enumerate() {
+                    let upload_res = uploader(sf, abs_target_folder);
                     if let Err(upload_res) = &upload_res {
                         tracing::error!("upload error {upload_res:?}");
                     }
@@ -468,7 +470,7 @@ impl Control {
                     }
                     progress_tx.send(progress).map_err(to_rv)?;
                 }
-                tracing::info!("upload  of {n_files} to {abs_target_folder} images done");
+                tracing::info!("upload of {n_files} images done");
                 Ok(())
             };
             let job_id = self.tp_upload.apply(Box::new(upload_func))?;

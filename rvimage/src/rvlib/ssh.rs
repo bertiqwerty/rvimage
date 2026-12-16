@@ -57,6 +57,32 @@ pub fn download(remote_src_file_path: &str, sess: &Session) -> RvResult<Vec<u8>>
     .map_err(|e: RvError| rverr!("could not download {} due to {e:?}", remote_src_file_path))
 }
 
+/// Create folder and parents
+pub fn mkdir_p(remote_folder_path: &str, sess: &Session) -> RvResult<()> {
+    let escaped = remote_folder_path.replace('\'', "'\\''");
+    let cmd = format!("mkdir -p '{escaped}'");
+    let mut channel = sess.channel_session().map_err(|e| to_cmd_err(&cmd, e))?;
+    channel.exec(&cmd).map_err(|e| to_cmd_err(&cmd, e))?;
+    let mut stdout = String::new();
+    channel
+        .read_to_string(&mut stdout)
+        .map_err(|e| to_cmd_err(&cmd, e))?;
+    let mut stderr = String::new();
+    channel
+        .stderr()
+        .read_to_string(&mut stderr)
+        .map_err(|e| to_cmd_err(&cmd, e))?;
+    channel.wait_close().map_err(|e| to_cmd_err(&cmd, e))?;
+    let exit_status = channel.exit_status().map_err(|e| to_cmd_err(&cmd, e))?;
+    if exit_status != 0 {
+        return Err(rverr!(
+            "could not create remote folder '{remote_folder_path}' (exit {exit_status}): {}",
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
 pub fn write_bytes(content_bytes: &[u8], remote_dst_path: &Path, sess: &Session) -> RvResult<()> {
     let n_bytes = content_bytes.len();
     let mut remote_file = sess
