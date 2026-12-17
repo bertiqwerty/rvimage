@@ -32,26 +32,37 @@ use super::{
     tools_menus::{attributes_menu, bbox_menu, brush_menu},
 };
 
-fn show_popup(msg: &str, icon: &str, info_message: Info, response: &Response) -> Info {
-    let mut new_msg = Info::None;
-    Popup::from_response(response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            let max_msg_len = 500;
-            let shortened_msg = if msg.len() > max_msg_len {
-                &msg[..max_msg_len]
-            } else {
-                msg
-            };
-            let mut txt = format!("{icon} {shortened_msg}");
-            ui.text_edit_multiline(&mut txt);
-            new_msg = if ui.button("Close").clicked() {
-                Info::None
-            } else {
-                info_message
-            }
-        });
-    new_msg
+fn show_popup(info_message: &mut Info, response: &Response) {
+    let warn_icon = "❕";
+    let error_icon = "❌";
+    let info = match info_message {
+        Info::Warning(msg) => Some((msg.clone(), warn_icon)),
+        Info::Error(msg) => Some((msg.clone(), error_icon)),
+        Info::None => None,
+    };
+    if let Some(info) = info {
+        let (msg, icon) = info;
+        Popup::from_response(response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                let max_msg_len = 500;
+                let shortened_msg = if msg.len() > max_msg_len {
+                    &msg[..max_msg_len]
+                } else {
+                    &msg
+                };
+                let mut txt = format!("{icon} {shortened_msg}");
+                let clr = if icon == warn_icon {
+                    ui.visuals().warn_fg_color
+                } else {
+                    ui.visuals().error_fg_color
+                };
+                ui.add(egui::TextEdit::multiline(&mut txt).text_color(clr));
+                if ui.button("Close").clicked() {
+                    *info_message = Info::None;
+                }
+            });
+    }
 }
 
 // evaluates an expression that is expected to return Result,
@@ -640,15 +651,7 @@ impl Menu {
                 );
             }
             // Popup for error messages
-            self.info_message = match &self.info_message {
-                Info::Warning(msg) => {
-                    show_popup(msg, "❕", self.info_message.clone(), &filter_txt_field)
-                }
-                Info::Error(msg) => {
-                    show_popup(msg, "❌", self.info_message.clone(), &filter_txt_field)
-                }
-                Info::None => Info::None,
-            };
+            show_popup(&mut self.info_message, &filter_txt_field);
 
             // scroll area showing image file names
             let scroll_to_selected = ctrl.paths_navigator.scroll_to_selected_label();
