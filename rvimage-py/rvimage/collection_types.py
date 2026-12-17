@@ -17,6 +17,7 @@ from typing import (
 import numpy as np
 from pydantic import (
     BaseModel,
+    field_serializer,
     field_validator,
     model_serializer,
     model_validator,
@@ -24,6 +25,8 @@ from pydantic import (
 from pydantic.fields import FieldInfo
 
 from rvimage.converters import (
+    decode_base64_into_rgbarray,
+    encode_rgbarray_into_png_base64,
     extract_polys_from_mask,
     fill_bbs_on_mask,
     fill_polys_on_mask,
@@ -394,6 +397,85 @@ class WandManyMessage(BaseModel):
     success_assessment: int | None = None
 
 
+P = TypeVar("P", bound=BaseModel)
+
+
+class AugmentationStep(BaseModel):
+    """An augmentation that a server offers via `GET /augmentations` and that RV Image sends
+    back as element of the pipeline of `POST /augment` if checked in the UI. The server
+    applies the steps in the order of the pipeline.
+
+    Servers offer parameters as model instances whose values are the defaults shown in
+    RV Image. They are serialized tagged and categorized like the parameters of wand-many
+    servers. Received parameters stay tagged, use `parameters_as` to get them as model.
+    """
+
+    name: str
+    description: str = ""
+    parameters: dict[str, Any] | BaseModel | None = None
+
+    @field_serializer("parameters")
+    def serialize_parameters(
+        self, parameters: dict[str, Any] | BaseModel | None
+    ) -> dict[str, Any]:
+        if parameters is None:
+            return {}
+        if isinstance(parameters, BaseModel):
+            return categorized_params_from_model(parameters)
+        return parameters
+
+    def parameters_as(self, model: type[P]) -> P:
+        if isinstance(self.parameters, BaseModel):
+            return model.model_validate(self.parameters.model_dump())
+        return model.model_validate(untag_params(self.parameters or {}))
+
+
+class InputAugmentationData(BaseModel):
+    """Request body of `POST /augment`."""
+
+    # base64 encoded png
+    image: str
+    annotations: InputAnnotationData
+    # checked augmentations in the order to be applied
+    pipeline: list[AugmentationStep]
+    # makes random augmentations reproducible
+    seed: int | None = None
+
+    def image_as_rgbarray(self) -> np.ndarray:
+        return decode_base64_into_rgbarray(self.image)
+
+
+class OutputAugmentationData(BaseModel):
+    """Response of `POST /augment`. The annotations refer to the augmented image."""
+
+    # base64 encoded png
+    image: str
+    bbox: BboxAnnos | None = None
+    brush: BrushAnnos | None = None
+    attributes: AttributeMap | None = None
+    server_response: ServerResponse | None = None
+
+    @classmethod
+    def from_rgbarray(
+        cls,
+        im: np.ndarray,
+        bbox: BboxAnnos | None = None,
+        brush: BrushAnnos | None = None,
+        attributes: AttributeMap | None = None,
+        server_response: ServerResponse | None = None,
+    ) -> Self:
+        return cls(
+            image=encode_rgbarray_into_png_base64(im),
+            bbox=bbox,
+            brush=brush,
+            attributes=attributes,
+            server_response=server_response,
+        )
+
+    def image_as_rgbarray(self) -> np.ndarray:
+        return decode_base64_into_rgbarray(self.image)
+
+
 class StatsCmdInput(BaseModel):
     """Read by an annotation statistics command from stdin."""
 
@@ -489,7 +571,7 @@ def _without_none(annotation: Any) -> Any:
     return annotation
 
 
-def _tagged_param(name: str, field: FieldInfo) -> dict[str, Any]:
+def _tagged_param(name: str, field: FieldInfo, value: Any) -> dict[str, Any]:
     annotation = _without_none(field.annotation)
     tag = _PARAM_TYPE_TAGS.get(annotation)
     if tag is None:
@@ -497,28 +579,36 @@ def _tagged_param(name: str, field: FieldInfo) -> dict[str, Any]:
             f"parameter '{name}' has unsupported type {field.annotation}, "
             f"supported are {list(_PARAM_TYPE_TAGS)} and None"
         )
-    default = (
-        None if field.is_required() else field.get_default(call_default_factory=True)
-    )
-    return {tag: _EMPTY_PARAM_VALUES[tag] if default is None else default}
+    return {tag: _EMPTY_PARAM_VALUES[tag] if value is None else value}
 
 
-def categorized_params_from_model(model: type[BaseModel]) -> dict[str, Any]:
+def categorized_params_from_model(model: type[BaseModel] | BaseModel) -> dict[str, Any]:
     """Describes the parameters of a model as RV Image expects them from a wand-many server.
 
     The inverse of `untag_params`. Fields of type bool, int, float, or str, each
     optionally with None, are parameters. Fields whose type is a model are categories
     containing the fields of that model, nested as deeply as the models. Defaults of fields
-    are used as values. For example, a model with `a: int | None` and `cat: Cat` where `Cat`
-    has `b: bool = True` becomes `{"a": {"Int": None}, "cat": {"b": {"Bool": True}}}`.
+    are used as values, or the values of the fields if `model` is an instance. For example,
+    a model with `a: int | None` and `cat: Cat` where `Cat` has `b: bool = True` becomes
+    `{"a": {"Int": None}, "cat": {"b": {"Bool": True}}}`.
     """
+    is_instance = isinstance(model, BaseModel)
+    model_cls = type(model) if is_instance else model
     result: dict[str, Any] = {}
-    for name, field in model.model_fields.items():
+    for name, field in model_cls.model_fields.items():
         annotation = _without_none(field.annotation)
-        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-            result[name] = categorized_params_from_model(annotation)
+        if is_instance:
+            value = getattr(model, name)
+        elif field.is_required():
+            value = None
         else:
-            result[name] = _tagged_param(name, field)
+            value = field.get_default(call_default_factory=True)
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            result[name] = categorized_params_from_model(
+                annotation if value is None else value
+            )
+        else:
+            result[name] = _tagged_param(name, field, value)
     return result
 
 

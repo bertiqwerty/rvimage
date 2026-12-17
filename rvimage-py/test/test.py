@@ -4,7 +4,7 @@ from copy import deepcopy
 import cv2
 import numpy as np
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from rvimage.coco import (
     RleOrder,
     coco_rle_to_mask,
@@ -13,9 +13,11 @@ from rvimage.coco import (
     mask_to_coco_rle,
 )
 from rvimage.collection_types import (
+    AugmentationStep,
     BboxAnnos,
     BrushAnnos,
     Canvas,
+    OutputAugmentationData,
     StatsTable,
     categorized_params_from_model,
     untag_params,
@@ -490,6 +492,36 @@ def test_iter_rle_masks():
     assert np.array_equal(mask, truth)
 
 
+def test_augmentation_types():
+    class Cat(BaseModel):
+        flip: bool | None = None
+
+    class Params(BaseModel):
+        factor: float = 1.5
+        cat: Cat
+
+    params = Params(factor=2.0, cat=Cat(flip=True))
+    offered = AugmentationStep(name="brightness", description="d", parameters=params)
+    offered_json = offered.model_dump_json()
+    assert json.loads(offered_json)["parameters"] == {
+        "factor": {"Float": 2.0},
+        "cat": {"flip": {"Bool": True}},
+    }
+    assert AugmentationStep(name="hflip").model_dump()["parameters"] == {}
+
+    pipeline = f'[{offered_json}, {{"name": "hflip", "parameters": {{}}}}]'
+    steps = TypeAdapter(list[AugmentationStep]).validate_json(pipeline)
+    assert [s.name for s in steps] == ["brightness", "hflip"]
+    assert steps[0].model_dump_json() == offered_json
+    assert steps[0].parameters_as(Params) == params
+    assert offered.parameters_as(Params) == params
+
+    im = np.random.default_rng(0).integers(0, 256, (5, 7, 3), dtype=np.uint8)
+    out = OutputAugmentationData.from_rgbarray(im)
+    roundtripped = OutputAugmentationData.model_validate_json(out.model_dump_json())
+    assert np.array_equal(roundtripped.image_as_rgbarray(), im)
+
+
 if __name__ == "__main__":
     test_len_validator()
     test_equals()
@@ -506,3 +538,4 @@ if __name__ == "__main__":
     test_coco_rle_roundtrip_nonsquare()
     test_coco_rle_order_detection()
     test_iter_rle_masks()
+    test_augmentation_types()

@@ -1,8 +1,11 @@
-from collections.abc import Sequence, Iterable
-import numpy as np
-import cv2
+import base64
+from collections.abc import Iterable, Sequence
 
-from rvimage._rle import mask_to_rle as _mask_to_rle, rle_to_mask as _rle_to_mask
+import cv2
+import numpy as np
+
+from rvimage._rle import mask_to_rle as _mask_to_rle
+from rvimage._rle import rle_to_mask as _rle_to_mask
 from rvimage.domain import BbF, BbI, Point
 
 
@@ -92,3 +95,23 @@ def decode_bytes_into_rgbarray(
     if im is None:
         raise ValueError("Could not decode image from uploaded bytes")
     return im
+
+
+def encode_rgbarray_into_png_bytes(im: np.ndarray) -> bytes:
+    """Inverse of `decode_bytes_into_rgbarray` for 2d gray or 3d RGB arrays."""
+    if im.ndim == 3:
+        im = cv2.cvtColor(im, cv2.COLOR_RGB2BGR)
+    success, encoded = cv2.imencode(".png", im)
+    if not success:
+        raise ValueError("Could not encode image as png")
+    return encoded.tobytes()
+
+
+def encode_rgbarray_into_png_base64(im: np.ndarray) -> str:
+    return base64.b64encode(encode_rgbarray_into_png_bytes(im)).decode("ascii")
+
+
+def decode_base64_into_rgbarray(
+    b64: str, color_mode: int = cv2.IMREAD_COLOR
+) -> np.ndarray:
+    return decode_bytes_into_rgbarray(base64.b64decode(b64), color_mode)

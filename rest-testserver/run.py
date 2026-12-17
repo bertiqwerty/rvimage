@@ -2,26 +2,39 @@ import json
 from typing import Annotated, Any
 
 import numpy as np
-from fastapi import FastAPI, File, Form, Query, Request, UploadFile, status
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, TypeAdapter, model_validator
 from rvimage.collection_types import (
+    AugmentationStep,
     BboxAnnos,
     BrushAnnos,
+    Canvas,
     InputAnnotationData,
     InputAnnotationManyData,
+    InputAugmentationData,
     OutputAnnotationData,
     OutputAnnotationManyData,
+    OutputAugmentationData,
     ServerResponse,
     ShapeI,
     WandManyMessage,
     categorized_params_from_model,
     untag_params,
 )
-from rvimage.converters import decode_bytes_into_rgbarray
-from rvimage.domain import BbF
+from rvimage.converters import decode_bytes_into_rgbarray, mask_to_rle, rle_to_mask
+from rvimage.domain import BbF, BbI, Point, Poly
 
 app = FastAPI()
 
@@ -162,3 +175,96 @@ async def predict_many(
 @app.get("/parameters")
 async def parameters() -> dict[str, Any]:
     return categorized_params_from_model(DummyParams)
+
+
+class BrightnessParams(BaseModel):
+    factor: float = 1.5
+
+
+class NoiseParams(BaseModel):
+    sigma: float = 10.0
+
+
+AUGMENTATIONS = [
+    AugmentationStep(
+        name="hflip", description="Flips image and annotations horizontally"
+    ),
+    AugmentationStep(
+        name="brightness",
+        description="Multiplies intensities by factor",
+        parameters=BrightnessParams(),
+    ),
+    AugmentationStep(
+        name="noise",
+        description="Adds Gaussian noise, depends on the seed",
+        parameters=NoiseParams(),
+    ),
+]
+
+
+@app.get("/augmentations")
+async def augmentations() -> list[AugmentationStep]:
+    return AUGMENTATIONS
+
+
+def _hflip_bbox_annos(annos: BboxAnnos, w: int) -> BboxAnnos:
+    def flip_bb(bb: BbF) -> BbF:
+        return BbF(x=w - bb.x - bb.w, y=bb.y, w=bb.w, h=bb.h)
+
+    elts: list[BbF | Poly] = [
+        flip_bb(elt)
+        if isinstance(elt, BbF)
+        else Poly(
+            points=[Point(x=w - p.x, y=p.y) for p in elt.points],
+            enclosing_bb=flip_bb(elt.enclosing_bb),
+        )
+        for elt in annos.elts
+    ]
+    return annos.model_copy(update={"elts": elts})
+
+
+def _hflip_brush_annos(annos: BrushAnnos, w: int) -> BrushAnnos:
+    elts = []
+    for elt in annos.elts:
+        mask = rle_to_mask(elt.rle, value=1, mask=elt.bb)
+        bb = BbI(x=w - elt.bb.x - elt.bb.w, y=elt.bb.y, w=elt.bb.w, h=elt.bb.h)
+        elts.append(
+            Canvas(rle=mask_to_rle(np.fliplr(mask)), bb=bb, intensity=elt.intensity)
+        )
+    return annos.model_copy(update={"elts": elts})
+
+
+@app.post("/augment")
+async def augment(data: InputAugmentationData) -> OutputAugmentationData:
+    im = data.image_as_rgbarray()
+    rng = np.random.default_rng(data.seed)
+    annos = data.annotations
+    bbox = None if annos.bbox is None else annos.bbox.annos
+    brush = None if annos.brush is None else annos.brush.annos
+    for step in data.pipeline:
+        logger.info(f"applying {step.name} with {step.parameters}")
+        if step.name == "hflip":
+            im = np.ascontiguousarray(np.fliplr(im))
+            w = im.shape[1]
+            bbox = None if bbox is None else _hflip_bbox_annos(bbox, w)
+            brush = None if brush is None else _hflip_brush_annos(brush, w)
+        elif step.name == "brightness":
+            params = step.parameters_as(BrightnessParams)
+            im = np.clip(im * params.factor, 0, 255).astype(np.uint8)
+        elif step.name == "noise":
+            params = step.parameters_as(NoiseParams)
+            noise = rng.normal(0, params.sigma, im.shape)
+            im = np.clip(im + noise, 0, 255).astype(np.uint8)
+        else:
+            raise HTTPException(
+                status_code=422, detail=f"unknown augmentation {step.name}"
+            )
+    return OutputAugmentationData.from_rgbarray(
+        im,
+        bbox=bbox,
+        brush=brush,
+        attributes=annos.attributes,
+        server_response=ServerResponse(
+            msg=" -> ".join(s.name for s in data.pipeline), artifact_link=None
+        ),
+    )
