@@ -38,6 +38,8 @@ pub struct Events {
     events: Vec<Event>,
     pub mouse_pos_on_orig: Option<PtF>,
     pub mouse_pos_on_view: Option<PtF>,
+    /// Position of the button press. A drag is only detected after the pointer has moved.
+    pub press_pos_on_orig: Option<PtF>,
 }
 
 impl Events {
@@ -47,6 +49,10 @@ impl Events {
     }
     pub fn mousepos_view(mut self, mouse_pos: Option<PtF>) -> Self {
         self.mouse_pos_on_view = mouse_pos;
+        self
+    }
+    pub fn presspos_orig(mut self, press_pos: Option<PtF>) -> Self {
+        self.press_pos_on_orig = press_pos;
         self
     }
     pub fn events(mut self, mut events: Vec<Event>) -> Self {

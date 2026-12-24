@@ -284,6 +284,13 @@ fn show_log_panel(ui: &mut egui::Ui) -> bool {
 
 const N_LAST_ITERATIONS: usize = 3;
 
+type CollectedMouseEvents = (
+    Vec<Event>,
+    Option<Point<f64>>,
+    Option<Point<f64>>,
+    Option<Point<f64>>,
+);
+
 #[derive(Default)]
 struct RvImageApp {
     event_loop: MainEventLoop,
@@ -727,12 +734,11 @@ impl RvImageApp {
         &mut self,
         ui: &mut Ui,
         image_response: &Response,
-    ) -> (Vec<Event>, Option<Point<f64>>, Option<Point<f64>>) {
+    ) -> CollectedMouseEvents {
         let rect_size = image_response.rect.size();
         let offset_x = image_response.rect.min.x;
         let offset_y = image_response.rect.min.y;
-        let mouse_pos_egui = image_response.hover_pos();
-        let mouse_pos_on_view = mouse_pos_egui.map(|mp_egui| {
+        let egui_pos_2_view_pos = |mp_egui: Pos2| {
             view::pos_2_orig_pos(
                 (
                     TPtF::from(mp_egui.x - offset_x),
@@ -743,19 +749,27 @@ impl RvImageApp {
                 detail::vec2_2_shape(rect_size),
                 &None,
             )
-        });
-        let mouse_pos = mouse_pos_on_view.map(|mp_view| {
+        };
+        let view_pos_2_orig_pos = |mp_view| {
             view::pos_2_orig_pos(
                 mp_view,
                 self.shape_orig(),
                 self.shape_view(),
                 &self.zoom_box,
             )
-        });
+        };
+        let mouse_pos_on_view = image_response.hover_pos().map(egui_pos_2_view_pos);
+        let mouse_pos = mouse_pos_on_view.map(view_pos_2_orig_pos);
+        let press_pos = image_response
+            .drag_started()
+            .then(|| ui.input(|i| i.pointer.press_origin()))
+            .flatten()
+            .map(egui_pos_2_view_pos)
+            .map(view_pos_2_orig_pos);
         let mouse_events =
             rvlib::map_mouse_events(ui, &mut self.last_sensed_btncodes, image_response);
 
-        (mouse_events, mouse_pos, mouse_pos_on_view)
+        (mouse_events, mouse_pos, mouse_pos_on_view, press_pos)
     }
 
     fn add_image(&mut self, fraction_h: f32, ui: &mut Ui) -> Option<Response> {
@@ -982,12 +996,13 @@ impl eframe::App for RvImageApp {
 
                                     self.image_rect = Some(image_surrounding_rect);
                                 }
-                                let (mouse_events, mouse_pos, mouse_pos_on_view) =
+                                let (mouse_events, mouse_pos, mouse_pos_on_view, press_pos) =
                                     self.collect_mouse_events(ui, &ir);
                                 self.events = mem::take(&mut self.events)
                                     .events(mouse_events)
                                     .mousepos_orig(mouse_pos)
-                                    .mousepos_view(mouse_pos_on_view);
+                                    .mousepos_view(mouse_pos_on_view)
+                                    .presspos_orig(press_pos);
                                 if let UpdatePermAnnos::Yes(perm_annos) = update_view.perm_annos {
                                     time_scope!("update_perm_annos_new");
                                     self.perm_annos = perm_annos;

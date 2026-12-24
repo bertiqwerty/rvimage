@@ -175,10 +175,14 @@ fn mouse_pressed_left(events: &Events, mut world: World) -> World {
         let options = get_options(&world).copied();
         let idx_current = get_specific(&world).map(|d| d.label_info.cat_idx_current);
         if let (Some(mp), Some(options)) = (events.mouse_pos_on_orig, options) {
-            let erase = options.core.erase;
-            if !erase && let (Some(d), Some(cat_idx)) = (get_specific_mut(&mut world), idx_current)
-            {
-                let line = Line::from(mp);
+            let start = events.press_pos_on_orig.unwrap_or(mp);
+            if options.core.erase {
+                world = draw_erase_circle(world, start);
+            } else if let (Some(d), Some(cat_idx)) = (get_specific_mut(&mut world), idx_current) {
+                let mut line = Line::from(start);
+                if start != mp {
+                    line.push(mp);
+                }
                 d.tmp_line = Some((
                     BrushLine {
                         line,
@@ -764,4 +768,20 @@ fn test_mouse_released() {
     assert_eq!(annos.elts()[1].bb.y, 40);
     assert_eq!(annos.elts()[2].bb.x, 10);
     assert_eq!(annos.elts()[2].bb.y, 10);
+}
+
+#[test]
+fn test_stroke_starts_at_press_position() {
+    init_tracing_for_tests();
+    let (_, mut world, history) = test_data();
+    get_options_mut(&mut world).unwrap().thickness = 1.0;
+    let events = Events::default()
+        .presspos_orig(Some((10, 10).into()))
+        .mousepos_orig(Some((20, 10).into()));
+    let world = mouse_pressed_left(&events, world);
+    let (world, _) = mouse_released(&events, world, history);
+    let annos = get_annos(&world).unwrap();
+    assert_eq!(annos.len(), 1);
+    assert_eq!(annos.elts()[0].bb.x, 10);
+    assert_eq!(annos.elts()[0].bb.w, 11);
 }
