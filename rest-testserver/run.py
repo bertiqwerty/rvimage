@@ -177,8 +177,13 @@ async def parameters() -> dict[str, Any]:
     return categorized_params_from_model(DummyParams)
 
 
+class HFlipParams(BaseModel):
+    p: float = 0.5
+
+
 class BrightnessParams(BaseModel):
-    factor: float = 1.5
+    min_factor: float = 0.5
+    max_factor: float = 1.5
 
 
 class NoiseParams(BaseModel):
@@ -187,16 +192,18 @@ class NoiseParams(BaseModel):
 
 AUGMENTATIONS = [
     AugmentationStep(
-        name="hflip", description="Flips image and annotations horizontally"
+        name="hflip",
+        description="Flips image and annotations horizontally with probability p",
+        parameters=HFlipParams(),
     ),
     AugmentationStep(
         name="brightness",
-        description="Multiplies intensities by factor",
+        description="Multiplies intensities by a factor drawn from [min_factor, max_factor]",
         parameters=BrightnessParams(),
     ),
     AugmentationStep(
         name="noise",
-        description="Adds Gaussian noise, depends on the seed",
+        description="Adds Gaussian noise",
         parameters=NoiseParams(),
     ),
 ]
@@ -241,20 +248,30 @@ async def augment(data: InputAugmentationData) -> OutputAugmentationData:
     annos = data.annotations
     bbox = None if annos.bbox is None else annos.bbox.annos
     brush = None if annos.brush is None else annos.brush.annos
+    # what has been applied, shown in RV Image
+    applied = []
     for step in data.pipeline:
         logger.info(f"applying {step.name} with {step.parameters}")
         if step.name == "hflip":
-            im = np.ascontiguousarray(np.fliplr(im))
-            w = im.shape[1]
-            bbox = None if bbox is None else _hflip_bbox_annos(bbox, w)
-            brush = None if brush is None else _hflip_brush_annos(brush, w)
+            params = step.parameters_as(HFlipParams)
+            if rng.random() < params.p:
+                im = np.ascontiguousarray(np.fliplr(im))
+                w = im.shape[1]
+                bbox = None if bbox is None else _hflip_bbox_annos(bbox, w)
+                brush = None if brush is None else _hflip_brush_annos(brush, w)
+                applied.append("hflip")
+            else:
+                applied.append("hflip skipped")
         elif step.name == "brightness":
             params = step.parameters_as(BrightnessParams)
-            im = np.clip(im * params.factor, 0, 255).astype(np.uint8)
+            factor = rng.uniform(params.min_factor, params.max_factor)
+            im = np.clip(im * factor, 0, 255).astype(np.uint8)
+            applied.append(f"brightness x{factor:.2f}")
         elif step.name == "noise":
             params = step.parameters_as(NoiseParams)
             noise = rng.normal(0, params.sigma, im.shape)
             im = np.clip(im + noise, 0, 255).astype(np.uint8)
+            applied.append(f"noise sigma {params.sigma}")
         else:
             raise HTTPException(
                 status_code=422, detail=f"unknown augmentation {step.name}"
@@ -264,7 +281,5 @@ async def augment(data: InputAugmentationData) -> OutputAugmentationData:
         bbox=bbox,
         brush=brush,
         attributes=annos.attributes,
-        server_response=ServerResponse(
-            msg=" -> ".join(s.name for s in data.pipeline), artifact_link=None
-        ),
+        server_response=ServerResponse(msg=" -> ".join(applied), artifact_link=None),
     )

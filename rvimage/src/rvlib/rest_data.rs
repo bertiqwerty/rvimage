@@ -93,6 +93,19 @@ impl RestData {
         tracing::info!("Sending GET request to {}", self.url);
         self.receive(self.client.get(&self.url).headers(self.headers.clone()))
     }
+    pub fn post_json<I, O>(&self, body: &I) -> RvResult<O>
+    where
+        I: Serialize,
+        O: DeserializeOwned,
+    {
+        tracing::info!("Sending POST request to {}", self.url);
+        self.receive(
+            self.client
+                .post(&self.url)
+                .headers(self.headers.clone())
+                .json(body),
+        )
+    }
     fn receive<O: DeserializeOwned>(
         &self,
         request: reqwest::blocking::RequestBuilder,

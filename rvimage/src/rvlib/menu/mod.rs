@@ -1,4 +1,5 @@
 mod annotations_menu;
+mod augmentation;
 mod cfg_menu;
 mod file_counts;
 mod main;

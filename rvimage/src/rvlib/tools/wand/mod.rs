@@ -127,7 +127,6 @@ impl Wand for RestWand {
 
 #[cfg(test)]
 use crate::{
-    defer,
     parameters::ParamVal,
     test_helpers::{start_resttestserver, wait_for_server_ready},
     tools::BBOX_NAME,
@@ -139,8 +138,8 @@ use rvimage_domain::BbI;
 #[test]
 fn test() {
     init_tracing_for_tests();
-    let (manifestdir, mut child) = start_resttestserver();
-    defer!(|| child.kill().expect("Failed to kill the server"));
+    let server = start_resttestserver();
+    let manifestdir = &server.manifestdir;
 
     tracing::debug!("FastAPI server started");
     wait_for_server_ready("http://127.0.0.1:8000");
@@ -224,8 +223,8 @@ fn test() {
             ret_brush_data.elts()[1]
         );
     }
-    test_inner("http://127.0.0.1:8000/", &manifestdir);
-    test_inner("http://127.0.0.1:8000", &manifestdir);
-    test_inner("http://127.0.0.1:8000/predict", &manifestdir);
-    test_inner("http://127.0.0.1:8000/predict/", &manifestdir);
+    test_inner("http://127.0.0.1:8000/", manifestdir);
+    test_inner("http://127.0.0.1:8000", manifestdir);
+    test_inner("http://127.0.0.1:8000/predict", manifestdir);
+    test_inner("http://127.0.0.1:8000/predict/", manifestdir);
 }

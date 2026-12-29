@@ -95,6 +95,7 @@ impl CfgLegacy {
             sort_params: SortParams::default(),
             wand_server: WandServerCfg::default(),
             wand_many: WandManyCfg::default(),
+            augmentation: AugmentationCfg::default(),
             anno_stats_cmd: AnnoStatsCmdCfg::default(),
         };
         Cfg { usr, prj }
@@ -420,6 +421,27 @@ impl Default for WandManyCfg {
     }
 }
 
+fn get_augmentation_default_timeout() -> usize {
+    60
+}
+
+/// Server that augments the current image and its annotations.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct AugmentationCfg {
+    pub url: String,
+    #[serde(default = "get_augmentation_default_timeout")]
+    pub timeout_s: usize,
+}
+
+impl Default for AugmentationCfg {
+    fn default() -> Self {
+        Self {
+            url: "http://localhost:8000".into(),
+            timeout_s: get_augmentation_default_timeout(),
+        }
+    }
+}
+
 /// Command that receives annotations via stdin and prints annotation statistics records as json to stdout.
 #[derive(Deserialize, Serialize, Debug, Default, Clone, PartialEq, Eq)]
 pub struct AnnoStatsCmdCfg {
@@ -583,6 +605,8 @@ pub struct CfgPrj {
     pub wand_server: WandServerCfg,
     #[serde(default)]
     pub wand_many: WandManyCfg,
+    #[serde(default)]
+    pub augmentation: AugmentationCfg,
     #[serde(default)]
     pub anno_stats_cmd: AnnoStatsCmdCfg,
 }

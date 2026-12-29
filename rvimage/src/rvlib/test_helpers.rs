@@ -1,7 +1,9 @@
 use std::{
     fs,
+    net::TcpStream,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{Mutex, MutexGuard, PoisonError},
     thread,
     time::Duration,
 };
@@ -41,7 +43,55 @@ pub fn prj_load(file: &str) -> ToolsDataMap {
     tdm
 }
 
-pub fn start_resttestserver() -> (String, Child) {
+const RESTTESTSERVER_ADDR: &str = "127.0.0.1:8000";
+
+/// All tests use the same port, hence only one server can run at a time.
+static RESTTESTSERVER_LOCK: Mutex<()> = Mutex::new(());
+
+/// Stops the server when dropped.
+pub struct RestTestServer {
+    pub manifestdir: String,
+    child: Child,
+    _lock: MutexGuard<'static, ()>,
+}
+impl Drop for RestTestServer {
+    fn drop(&mut self) {
+        // The server is a descendant of the spawned shell, `Child::kill` would leave it running.
+        let pid = self.child.id();
+        let killed = if cfg!(target_os = "windows") {
+            Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .output()
+        } else {
+            Command::new("bash")
+                .args(["-c", &format!("kill -KILL -- -{pid}")])
+                .output()
+        };
+        // no panic, since this might be dropped while unwinding
+        match killed {
+            Ok(out) if out.status.success() => {
+                if let Err(e) = self.child.wait() {
+                    eprintln!("could not wait for the rest test server, {e}");
+                }
+            }
+            res => eprintln!("could not kill the rest test server, {res:?}"),
+        }
+        // the next test must not reach this server anymore
+        for _ in 0..50 {
+            if TcpStream::connect(RESTTESTSERVER_ADDR).is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!("rest test server still running at {RESTTESTSERVER_ADDR}");
+    }
+}
+
+pub fn start_resttestserver() -> RestTestServer {
+    // a failed test must not affect the others
+    let lock = RESTTESTSERVER_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let manifestdir = env!("CARGO_MANIFEST_DIR").replace("\\", "/");
     let child = if cfg!(target_os = "windows") {
         let script_addr = format!("{manifestdir}/resources/test_data/scripts/start_restserver.bat");
@@ -60,15 +110,22 @@ pub fn start_resttestserver() -> (String, Child) {
             "#
         );
 
-        Command::new("bash")
-            .arg("-c")
+        let mut cmd = Command::new("bash");
+        // own process group to be able to kill the server with all its parents
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        cmd.arg("-c")
             .arg(script)
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .spawn()
             .expect("failed to start FastAPI server")
     };
-    (manifestdir, child)
+    RestTestServer {
+        manifestdir,
+        child,
+        _lock: lock,
+    }
 }
 
 /// Polls the rest test server's `/ping` endpoint until it responds or the timeout elapses,

@@ -5,7 +5,7 @@ mod brush;
 mod core;
 mod instance_anno_shared;
 mod rot90;
-mod wand;
+pub(crate) mod wand;
 mod zoom;
 use crate::{
     history::{History, Record},

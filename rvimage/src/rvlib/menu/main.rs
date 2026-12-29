@@ -6,6 +6,7 @@ use crate::{
     menu::{
         self,
         annotations_menu::{AnnotationsParams, AutosaveMenu},
+        augmentation::AugmentationMenu,
         cfg_menu::CfgMenu,
         file_counts::labels_and_sorting,
         open_folder,
@@ -213,6 +214,7 @@ pub struct Menu {
     prj_settings_for_display: Option<String>,
     cache_all_progress: Option<f32>,
     show_wandmany: bool,
+    augmentation_menu: AugmentationMenu,
     upload_create_state: UploadCreateState,
 }
 
@@ -241,6 +243,7 @@ impl Menu {
             prj_settings_for_display: None,
             cache_all_progress: None,
             show_wandmany: false,
+            augmentation_menu: AugmentationMenu::new(),
             upload_create_state: UploadCreateState::default(),
         }
     }
@@ -444,6 +447,13 @@ impl Menu {
                     if ui.button("Prediction").clicked() {
                         self.show_wandmany = true;
                     }
+                    if ui
+                        .button("Augmentation")
+                        .on_hover_text("show augmentations of the current image")
+                        .clicked()
+                    {
+                        self.augmentation_menu.show = true;
+                    }
                     ui.separator();
                     if ui.button("Start Wand Server").clicked() {
                         handle_error!(ctrl.start_wandserver(), self);
@@ -491,6 +501,11 @@ impl Menu {
                         ctrl.request_wand_many_params(merge);
                     }
                 }
+                handle_error!(
+                    self.augmentation_menu
+                        .ui(ui, ctrl, data_raw, &mut self.are_tools_active),
+                    self
+                );
                 ui.menu_button("Help", |ui| {
                     ui.label("RV Image\n");
                     const CODE: &str = env!("CARGO_PKG_REPOSITORY");
@@ -724,6 +739,9 @@ impl Menu {
                 }
             }
         });
+        if project_loaded {
+            self.augmentation_menu.reset_buffers();
+        }
         project_loaded
     }
 }

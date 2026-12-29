@@ -1,3 +1,4 @@
+use crate::augmentation::AugmentationData;
 use crate::cfg::{Connection, ExportPath, ExportPathConnection, PyHttpReaderCfg, get_log_folder};
 use crate::cmd_runner::{NO_ENV, run_cmd};
 use crate::file_util::{
@@ -58,6 +59,7 @@ mod detail {
     use serde::{Deserialize, Serialize, Serializer};
 
     use crate::{
+        augmentation::AugmentationData,
         cfg::{Cfg, CfgPrj},
         control::SavePrjData,
         defer_file_removal,
@@ -165,6 +167,7 @@ mod detail {
         prj_file_path: &Path,
         cfg: &Cfg,
         wand_many_data: &WandManyData,
+        augmentation_data: &AugmentationData,
         filter_string: &str,
     ) -> RvResult<()> {
         // we need to write the cfg for correct prj-path mapping during serialization
@@ -176,6 +179,7 @@ mod detail {
             tools_data_map: tdm.clone(),
             cfg: SavedCfg::CfgPrj(cfg.prj.clone()),
             wand_many_data: Some(wand_many_data.clone()),
+            augmentation_data: Some(augmentation_data.clone()),
             filter_string: Some(filter_string.to_string()),
         };
         tracing::info!("saved to {prj_file_path:?}");
@@ -224,6 +228,7 @@ mod detail {
         pub opened_folder: Option<String>,
         pub cfg_prj: CfgPrj,
         pub wand_many_data: Option<WandManyData>,
+        pub augmentation_data: Option<AugmentationData>,
         pub filter_string: Option<String>,
     }
     pub(super) fn load(file_path: &Path) -> RvResult<LoadedPrj> {
@@ -239,6 +244,7 @@ mod detail {
             opened_folder: save_data.opened_folder,
             cfg_prj,
             wand_many_data: save_data.wand_many_data,
+            augmentation_data: save_data.augmentation_data,
             filter_string: save_data.filter_string,
         })
     }
@@ -353,6 +359,8 @@ pub struct SavePrjData {
     #[serde(default)]
     pub wand_many_data: Option<WandManyData>,
     #[serde(default)]
+    pub augmentation_data: Option<AugmentationData>,
+    #[serde(default)]
     pub filter_string: Option<String>,
 }
 
@@ -382,6 +390,7 @@ pub struct ControlFlags {
 pub struct PrjData {
     pub opened_folder: Option<PathPair>,
     pub wand_many: WandManyData,
+    pub augmentation: AugmentationData,
     pub filter_buffer: String,
 }
 
@@ -585,9 +594,9 @@ impl Control {
             self.open_relative_folder(of)?;
         }
         self.cfg.prj = loaded.cfg_prj;
-        if let Some(wand_many_data) = loaded.wand_many_data {
-            self.data.wand_many = wand_many_data;
-        }
+        // projects of older versions might not contain these, do not keep those of the previous project
+        self.data.wand_many = loaded.wand_many_data.unwrap_or_default();
+        self.data.augmentation = loaded.augmentation_data.unwrap_or_default();
         if let Some(filter_string) = loaded.filter_string {
             self.data.filter_buffer = filter_string;
         }
@@ -737,6 +746,7 @@ impl Control {
         let cfg = self.cfg.clone();
         self.wait_for_save();
         let wand_many_data = self.data.wand_many.clone();
+        let augmentation_data = self.data.augmentation.clone();
         let filter_string = self.data.filter_buffer.clone();
         let handle = thread::spawn(move || {
             trace_ok_err(detail::save(
@@ -745,6 +755,7 @@ impl Control {
                 prj_path.as_path(),
                 &cfg,
                 &wand_many_data,
+                &augmentation_data,
                 &filter_string,
             ));
         });
@@ -1497,6 +1508,7 @@ fn test_save_load() {
         &export_file,
         &cfg,
         &WandManyData::default(),
+        &AugmentationData::default(),
         "",
     )
     .unwrap();
@@ -1506,4 +1518,22 @@ fn test_save_load() {
     let loaded = detail::load(&export_file).unwrap();
     assert_eq!(tdm, loaded.tdm);
     assert_eq!(cfg.prj, loaded.cfg_prj);
+}
+
+#[test]
+fn test_load_resets_data_missing_in_older_projects() {
+    use crate::test_helpers::{get_ctrl, get_test_folder, tmp_copy};
+
+    let mut ctrl = get_ctrl();
+    // data of the previously opened project
+    ctrl.data.augmentation.fix_seed = true;
+    ctrl.data.augmentation.seed = 42;
+    ctrl.data.wand_many.subfolders_to_exclude = vec!["previous".into()];
+
+    let older_prj = tmp_copy(&get_test_folder().join("rvprj_v4-0.json"));
+    defer_file_removal!(&older_prj);
+    ctrl.load(older_prj.clone()).unwrap();
+
+    assert_eq!(ctrl.data.augmentation, AugmentationData::default());
+    assert!(ctrl.data.wand_many.subfolders_to_exclude.is_empty());
 }

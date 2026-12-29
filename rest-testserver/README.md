@@ -25,7 +25,8 @@ annotations in a separate, read-only window. Types are in `rvimage.collection_ty
   `OutputAugmentationData.from_rgbarray`. Category indices refer to the label info of the
   request.
 
-The stub offers `hflip`, `brightness`, and `noise`. Run it with
+The stub offers `hflip` with probability `p`, `brightness` with a random factor, and `noise`. All
+of them depend on the seed. Run it with
 ```
 uv run uvicorn run:app --port 8000
 ```

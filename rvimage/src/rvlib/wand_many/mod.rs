@@ -336,7 +336,6 @@ impl WandMany for RestWandMany {
 
 #[cfg(test)]
 use crate::{
-    defer,
     parameters::ParamVal,
     test_helpers::{start_resttestserver, wait_for_server_ready},
 };
@@ -390,8 +389,7 @@ fn test_from_tdm_keys() {
 
 #[test]
 fn test_testserver() {
-    let (_, mut child) = start_resttestserver();
-    defer!(|| child.kill().expect("Failed to kill the server"));
+    let _server = start_resttestserver();
     let url = "http://127.0.0.1:8000/";
     wait_for_server_ready(url);
     let w = RestWandMany::new(url.into(), None, 60000);

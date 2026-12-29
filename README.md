@@ -78,6 +78,23 @@ When RV Image is started, also an http server is launched as aditional navigatio
 get-request to `/file_label` the image `file_label` is loaded. For this to work, `file_label` must
 be in the currently opened folder. 
 
+## Augmentation preview
+
+To check the augmentations of a training pipeline, open `Wand > Augmentation`. RV Image sends the
+current image and its annotations to an augmentation server and shows the augmented image in a
+separate, read-only window, optionally with the transformed annotations as overlay. Nothing is
+written to disk or to the project's annotations.
+
+* `Load from server` requests the available augmentations via `GET /augmentations`. Check the
+  augmentations to apply and order them with the arrow buttons, they are applied from top to bottom.
+  Parameters can be adapted per augmentation. Pipeline, parameters, and seed are saved in the project.
+* With a fixed seed, random augmentations are reproducible. Otherwise, each request uses a random
+  seed that is shown in the result window and can be fixed from there.
+* The server url is set in `Server settings` of the augmentation window.
+
+Types and an example server are in the Python package `rvimage` in `rvimage-py` and in
+[`rest-testserver`](rest-testserver/README.md).
+
 ## Configuration
 
 To configure RV Image open `Settings` from the main menu. Many options can only be adapted after clicking

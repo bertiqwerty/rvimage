@@ -3,6 +3,7 @@
 #![allow(clippy::cast_sign_loss)]
 #![warn(clippy::indexing_slicing)]
 
+mod augmentation;
 mod autosave;
 mod cache;
 pub mod cfg;
